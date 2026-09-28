@@ -9,12 +9,13 @@ use crate::{
         DefinitionRegistry, Partial,
         schema::{
             self as intermediate, BoolEncoding as IntermediateBoolEncoding,
-            DataType as IntermediateDataType, Definition, Encoding, Json, JsonField,
+            DataType as IntermediateDataType, Definition, Json, JsonField,
+            NumberEncoding as IntermediateNumberEncoding,
         },
     },
     kdl_parser::schema::{
-        self, BoolEncoding, DataType as SchemaDataType, IntLikeEncoding,
-        JsonDefinition as SchemaJsonDefinition, JsonField as SchemaJsonField,
+        self, BoolEncoding, DataType as SchemaDataType, JsonDefinition as SchemaJsonDefinition,
+        JsonField as SchemaJsonField, NumberEncoding as SchemaNumberEncoding,
     },
 };
 
@@ -23,48 +24,48 @@ fn convert_datatype_recursive(
     registry: &mut DefinitionRegistry<Partial>,
 ) -> intermediate::DataType {
     match type_ {
-        schema::DataType::I32 { encoding } => match encoding {
-            IntLikeEncoding::String => IntermediateDataType::I32 {
-                encoding: Encoding::String,
+        SchemaDataType::I32 { encoding } => match encoding {
+            SchemaNumberEncoding::String => IntermediateDataType::I32 {
+                encoding: IntermediateNumberEncoding::String,
             },
-            IntLikeEncoding::Int => IntermediateDataType::I32 {
-                encoding: Encoding::Int,
+            SchemaNumberEncoding::Int => IntermediateDataType::I32 {
+                encoding: IntermediateNumberEncoding::Number,
             },
         },
 
         SchemaDataType::U32 { encoding } => match encoding {
-            IntLikeEncoding::String => IntermediateDataType::U32 {
-                encoding: Encoding::String,
+            SchemaNumberEncoding::String => IntermediateDataType::U32 {
+                encoding: IntermediateNumberEncoding::String,
             },
-            IntLikeEncoding::Int => IntermediateDataType::U32 {
-                encoding: Encoding::Int,
+            SchemaNumberEncoding::Int => IntermediateDataType::U32 {
+                encoding: IntermediateNumberEncoding::Number,
             },
         },
 
         SchemaDataType::I64 { encoding } => match encoding {
-            IntLikeEncoding::String => IntermediateDataType::I64 {
-                encoding: Encoding::String,
+            SchemaNumberEncoding::String => IntermediateDataType::I64 {
+                encoding: IntermediateNumberEncoding::String,
             },
-            IntLikeEncoding::Int => IntermediateDataType::I64 {
-                encoding: Encoding::Int,
+            SchemaNumberEncoding::Int => IntermediateDataType::I64 {
+                encoding: IntermediateNumberEncoding::Number,
             },
         },
 
         SchemaDataType::U64 { encoding } => match encoding {
-            IntLikeEncoding::String => IntermediateDataType::U64 {
-                encoding: Encoding::String,
+            SchemaNumberEncoding::String => IntermediateDataType::U64 {
+                encoding: IntermediateNumberEncoding::String,
             },
-            IntLikeEncoding::Int => IntermediateDataType::U64 {
-                encoding: Encoding::Int,
+            SchemaNumberEncoding::Int => IntermediateDataType::U64 {
+                encoding: IntermediateNumberEncoding::Number,
             },
         },
 
         SchemaDataType::F32 { encoding } => match encoding {
-            IntLikeEncoding::String => IntermediateDataType::F32 {
-                encoding: Encoding::String,
+            SchemaNumberEncoding::String => IntermediateDataType::F32 {
+                encoding: IntermediateNumberEncoding::String,
             },
-            IntLikeEncoding::Int => IntermediateDataType::F32 {
-                encoding: Encoding::Int,
+            SchemaNumberEncoding::Int => IntermediateDataType::F32 {
+                encoding: IntermediateNumberEncoding::Number,
             },
         },
 

@@ -13,9 +13,9 @@ use crate::kdl_parser::SourceInfo;
 pub type DefinitionRef = NodeIndex;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Encoding {
+pub enum NumberEncoding {
     String,
-    Int,
+    Number,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -282,23 +282,23 @@ pub enum ArraySize {
 #[derive(Clone, Debug)]
 pub enum DataType {
     I32 {
-        encoding: Encoding,
+        encoding: NumberEncoding,
     },
 
     U32 {
-        encoding: Encoding,
+        encoding: NumberEncoding,
     },
 
     I64 {
-        encoding: Encoding,
+        encoding: NumberEncoding,
     },
 
     U64 {
-        encoding: Encoding,
+        encoding: NumberEncoding,
     },
 
     F32 {
-        encoding: Encoding,
+        encoding: NumberEncoding,
     },
 
     F64,
@@ -346,8 +346,8 @@ pub mod arbitrary {
     use super::*;
     use proptest::prelude::*;
 
-    pub fn arbitrary_int_encoding() -> impl Strategy<Value = Encoding> {
-        prop_oneof![Just(Encoding::Int), Just(Encoding::String)]
+    pub fn arbitrary_int_encoding() -> impl Strategy<Value = NumberEncoding> {
+        prop_oneof![Just(NumberEncoding::Number), Just(NumberEncoding::String)]
     }
 
     pub fn arbitrary_bool_encoding() -> impl Strategy<Value = BoolEncoding> {

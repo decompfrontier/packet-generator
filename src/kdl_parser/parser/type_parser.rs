@@ -5,13 +5,13 @@ use winnow::{LocatingSlice, Parser};
 
 use crate::kdl_parser::SourceInfo;
 use crate::kdl_parser::parser::type_parser::combinators::Error;
-use crate::kdl_parser::{Diagnostic, ParsingError, schema::IntLikeEncoding};
+use crate::kdl_parser::{Diagnostic, ParsingError, schema::NumberEncoding};
 
 use crate::kdl_parser::schema::DataType;
 
 pub fn generic_parse(
     input: &str,
-    _encoding: Option<IntLikeEncoding>,
+    _encoding: Option<NumberEncoding>,
     source_code: &Arc<SourceInfo>,
     span: SourceSpan,
 ) -> Result<DataType, ParsingError> {
@@ -95,7 +95,7 @@ mod combinators {
     use std::sync::Arc;
 
     use crate::kdl_parser::schema::{
-        ArraySeparator, ArraySize, BoolEncoding, DataType, IntLikeEncoding, JsonEncoding,
+        ArraySeparator, ArraySize, BoolEncoding, DataType, JsonEncoding, NumberEncoding,
     };
     use miette::SourceSpan;
     use winnow::ascii::{alpha1, alphanumeric1, space0, space1};
@@ -291,10 +291,10 @@ mod combinators {
                                 .iter()
                                 .filter_map(|modifier| match modifier {
                                     Modifier::Unnamed { name: "str", .. } => {
-                                        Some(IntLikeEncoding::String)
+                                        Some(NumberEncoding::String)
                                     }
                                     Modifier::Unnamed { name: "int", .. } => {
-                                        Some(IntLikeEncoding::Int)
+                                        Some(NumberEncoding::Int)
                                     }
                                     _ => None,
                                 })
@@ -725,7 +725,7 @@ mod combinators {
 
     #[cfg(test)]
     mod tests {
-        use crate::kdl_parser::schema::{DataType, IntLikeEncoding};
+        use crate::kdl_parser::schema::{DataType, NumberEncoding};
 
         use super::*;
 
@@ -946,7 +946,7 @@ mod combinators {
             assert!(matches!(
                 val,
                 Ok(DataType::I32 {
-                    encoding: IntLikeEncoding::String
+                    encoding: NumberEncoding::String
                 })
             ));
         }
@@ -962,7 +962,7 @@ mod combinators {
             assert!(matches!(
                 val,
                 Ok(DataType::I32 {
-                    encoding: IntLikeEncoding::String
+                    encoding: NumberEncoding::String
                 })
             ));
         }
@@ -978,7 +978,7 @@ mod combinators {
             assert!(matches!(
                 val,
                 Ok(DataType::I32 {
-                    encoding: IntLikeEncoding::Int
+                    encoding: NumberEncoding::Int
                 })
             ));
         }

@@ -29,6 +29,7 @@ clean-path = "0.2"
 petgraph = "0.8.3"
 kdl = "6.5.0"
 glob = { workspace = true }
+paste = "1.0.15"
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }

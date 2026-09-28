@@ -180,7 +180,7 @@ pub struct HTTPProperty {
 
     pub r#type: DataType,
 
-    pub r#encoding: Option<IntLikeEncoding>,
+    pub r#encoding: Option<NumberEncoding>,
 
     pub key: String,
 
@@ -319,23 +319,23 @@ impl From<ArraySize> for crate::intermediate::schema::ArraySize {
 #[derive(Debug, Clone)]
 pub enum DataType {
     I32 {
-        encoding: IntLikeEncoding,
+        encoding: NumberEncoding,
     },
 
     U32 {
-        encoding: IntLikeEncoding,
+        encoding: NumberEncoding,
     },
 
     I64 {
-        encoding: IntLikeEncoding,
+        encoding: NumberEncoding,
     },
 
     U64 {
-        encoding: IntLikeEncoding,
+        encoding: NumberEncoding,
     },
 
     F32 {
-        encoding: IntLikeEncoding,
+        encoding: NumberEncoding,
     },
 
     // NOTE(anri, 2026-01-11): a string-encoded 64-bit float does not exist yet.
@@ -405,12 +405,12 @@ impl Display for DataType {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum IntLikeEncoding {
+pub enum NumberEncoding {
     String,
     Int,
 }
 
-impl FromStr for IntLikeEncoding {
+impl FromStr for NumberEncoding {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
