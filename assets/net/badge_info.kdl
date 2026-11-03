@@ -1,34 +1,110 @@
 json BadgeInfo {
-    doc "TODO"
+    doc """
+    The badge singleton, response key h23iRjGN (BadgeInfoResponse::readParam
+    @0x13CDCB8, dispatched from getResponseObject +0x1e00).  NO RESET: readParam
+    calls one setter per key it finds, so a reply may carry only the fields it
+    means to change — see BadgeKeyCount.  Of the six, only dungeon_key_num and
+    badge_data have getter call sites in this build.
+    """
 
     field scenario_num type="i32::str" {
         key "u7Htm9P4"
-        doc "TODO"
+        doc "setScenarioNum @0x13CDD18.  No getScenarioNum call site in this build; sent 0."
     }
 
     field unit_dict_num type="i32::str" {
         key "yCLEs28F"
-        doc "TODO"
+        doc "setUnitDictNum @0x13CDD48.  No getter call site in this build; sent 0."
     }
 
     field item_dict_num type="i32::str" {
         key "iakSd6m8"
-        doc "TODO"
+        doc "setItemDictNum @0x13CDD78.  No getter call site in this build; sent 0."
     }
 
     field new_frohun type="i32::str" {
         key "4AjsNu0m"
-        doc "TODO"
+        doc "setNewFrohun @0x13CDDA8.  No getter call site in this build; sent 0."
     }
 
     field dungeon_key_num type="i32::str" {
         key "dD40xrsh"
-        doc "TODO"
+        doc """
+        CONFIRMED consumer: the "key ready" badge.  setDungeonKeyNum @0x13CDDD8
+        is its ONLY writer — nothing clears it after a claim — and
+        getDungeonKeyNum > 0 lights the Home Rewards button
+        (HomeScene2::setLayoutControl +0xe2c), the Keys tile
+        (RewardsTopScene::checkForBadgeAlert +0x170) and the Administration
+        Office in the Summoners' Hall (RandallSummonScene/2/3::setLayout).
+        gme::claimableKeyCount sends the number of key types whose receipt is
+        possible today, and every key reply re-sends it (DungeonKeyInfoResp).
+        """
     }
 
     field badge_data type="str" {
         key "dUujjBBK"
-        doc "TODO"
+        doc """
+        THE ACHIEVEMENT BADGES, decoded 2026-09-14.  Comma-separated records of
+        three colon-separated integers, `category:subCategory:count`
+        (AchievementBadgeInfo::parseBadgeData @0x11F0284: ',' 0x2c splits
+        records, ':' 0x3a splits fields, three StrToInt, one 12-byte
+        {int,int,int} pushed per record, count CLAMPED to 99 at 0x11F0524).
+
+        A FULL REPLACE performed inline: parseBadgeData's first act is
+        `end = begin` (0x11F02B4), so an empty string is a meaningful "no
+        badges" rather than a no-op, and every send must be the complete set.
+        clearBadgeData @0x11F0690 exists but has ZERO callers.
+
+        The pair is the same two filters GetAchievementInfoRequest::createBody
+        sends — KT71m8Ae category and 3rhygS9K cond_type — both shared with
+        F_ACHIEVEMENT_SUBJECT_MST, so the badge joins onto the subject rows.
+
+        Readers: RandallAchievementRecordSelectScene::setLayout badges each row
+        with getBadgeCount(1, subCategory) (+0x790) and adds getBadgeCount(4)
+        (+0xb1c); RandallAchievementTopScene::setLayout draws
+        getBadgeCount(1)+getBadgeCount(4) and getBadgeCount(2)+getBadgeCount(5);
+        BadgeInfo::getSummonNum @0x11F4194 folds the no-arg total into the
+        Randall town Summoners' Hall count; getActiveCategoryCountExt @0x11F00F8
+        counts categories 1..8 (skipping 0 and 6) that carry any badge.
+
+        Also the gate on the whole town badge layer: readParam calls
+        BadgeInfo::setHttpGet(true) inside THIS key's branch, and
+        RandallTownScene::updateEvent @0x1A07E78 runs setLayoutBadge() only when
+        getHttpGet() is true, then clears it.
+
+        gme::achievementBadgeData fills it with finished-and-unclaimed counts.
+        // UNVERIFIED: which screen badge category 2 belongs to; our data
+        // carries categories 1, 3, 4 and 5 only, and nothing invents a 2.
+        """
     }
 }
 
+json BadgeAchievementCount {
+    doc """
+    Just the packed achievement badge string, under the same key (h23iRjGN).
+    readParam sets one field per key it finds and has no reset, so this updates
+    the achievement badges and leaves the key-ready count and the other four
+    counters exactly as they were -- the same contract as BadgeKeyCount.
+
+    Sent by every reply that can change what is claimable, because
+    parseBadgeData is the ONLY writer of AchievementBadgeInfo: without it a
+    claimed achievement keeps its badge on the Randall town tile, the
+    achievement top screen and the record row until the next login.  It also
+    re-arms BadgeInfo::setHttpGet, which is what lets
+    RandallTownScene::updateEvent redraw the town badges at all.
+    """
+
+    field badge_data type="str" {
+        key "dUujjBBK"
+        doc "Finished-and-unclaimed counts; see BadgeInfo.badge_data for the grammar and the readers."
+    }
+}
+
+json BadgeKeyCount {
+    doc "Just BadgeInfo's key-ready count, under the same key (h23iRjGN).  readParam has no reset, so this updates the key badge and leaves the other five fields as they were."
+
+    field dungeon_key_num type="i32::str" {
+        key "dD40xrsh"
+        doc "Key types claimable today; see BadgeInfo.dungeon_key_num."
+    }
+}
