@@ -2328,6 +2328,33 @@ json MissionStartResp {
         doc "Mission-local AI rows."
     }
 
+    field skills type="[SkillMst]" {
+        key "8aiBoHg5"
+        doc """
+        The F_SKILL_MST rows of every skill this mission's monsters use (round 8, November 1).
+
+        WITHOUT THEM A ToZj4zyn-0 MONSTER SKILL CRASHES THE CLIENT AT BATTLE START.
+        The client files a skill row whose ToZj4zyn is 0 -- 21,073 rows, most of the
+        monster range (8,841 skills no unit owns are 1 and stay put) -- in
+        UnitSkillMstList's TEMPORARY
+        dictionary (x86 readParam 0x520080; arm64 addObjectTemporary), and
+        GameUtils::battleTemporaryMstRemove empties it on entering Home and at the
+        mission result.  The mission preload (x86 0x8268B0, the twin of
+        DLCManager::requestMonsterAttackEffectFiles) then finds no row and reads
+        through null (+0xDE25E).  This block refills the dictionary for the battle:
+        getResponseObject maps 8aiBoHg5 to UnitSkillMstResponse(true), which skips
+        the master-list wipe (x86 factory 0x495C59 sets +0x18 = 1) and files each
+        ToZj4zyn-0 row as temporary again.  NOT 5hafnym7 (the false variant wipes
+        the master list, i.e. every player burst), and no 3ktU0D2e: the level rows
+        carry no ToZj4zyn in the downloaded table, so they are permanent already,
+        and that response would wipe the permanent level list.
+
+        Optional: omitted when no monster has a skill, so ordinary missions send
+        exactly what the live captures show.
+        """
+        optional #true
+    }
+
     field mission_num type="[MissionNumInfo]::size(1)" {
         key "Kz7qfSs5"
         doc "Mission serial state required by MissionStartScene."

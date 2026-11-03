@@ -117,6 +117,36 @@ json TreasureDrop {
     }
 }
 
+json MaterialDrop {
+    doc """
+    One per-hit material drop for a mission-local monster (round 8).  Sent as
+    one `per:itemId:maxCount` entry of BattleMonsterGroupMst `i30R8TAs` (see
+    net/mission.kdl, `item_drop`); the client rolls it on every hit and reports
+    what dropped in MissionEnd's item list, which the server credits.  Unlike
+    treasure chests, Fuu-style item drop rate boosts apply to these.
+    """
+
+    field per type="f32::int" {
+        key "per"
+        doc """
+        Chance per hit, in PERCENT (0 < per <= 100): BattleUnit::
+        getDropMaterialPer @0x111F7B0 takes it as the base, less the monster's
+        resist, plus buff/passive material-drop-up.  Live-format captures use
+        7 and 3.
+        """
+    }
+
+    field item_id type="u32::int" {
+        key "item_id"
+        doc "ItemMst id that drops; the client skips an item it has no ItemMst row for."
+    }
+
+    field max_count type="u32::int" {
+        key "max_count"
+        doc "How many times this monster can drop it in one battle (BattleUnitDropMaterial dropRest), 1..99."
+    }
+}
+
 json MonsterVisuals {
     doc """
     Everything a NON-OBTAINABLE monster needs in order to be drawn, supplied
@@ -460,6 +490,18 @@ json BattleMonster {
     field treasure_drops type="[TreasureDrop]" {
         key "treasure_drops"
         doc "Possible rewards when the treasure chest roll succeeds."
+    }
+
+    field material_drops type="[MaterialDrop]" {
+        key "material_drops"
+        doc """
+        Per-hit material drops, sent in the monster's BattleMonsterGroupMst row
+        in this order.  Optional: absent or empty sends no `i30R8TAs`, exactly
+        what every mission authored before this field got.  A list with an
+        invalid entry is refused whole at archive load (logged), so the mission
+        still loads without it.
+        """
+        optional #true
     }
 }
 

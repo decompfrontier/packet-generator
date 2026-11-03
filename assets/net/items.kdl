@@ -179,7 +179,7 @@ json ItemMixEntry {
 }
 
 json ItemMixReq {
-    doc "Craft one or more recipes.  Server consumes ReceipeMst.materials and karma from the player and credits the results; the client applies its own copy optimistically."
+    doc "Craft one or more recipes.  Server consumes ReceipeMst.materials and karma from the player and credits the results; the client has already applied every craft itself (see ItemMixResp)."
 
     field loginInfo type="[LoginInfoReq]::size(1)" {
         key "IKqx1Cn9"
@@ -193,5 +193,53 @@ json ItemMixReq {
 }
 
 json ItemMixResp {
-    doc "Empty response — the client already applied the craft locally.  The next UserInfo carries the authoritative warehouse and karma."
+    doc """
+    The authoritative warehouse after the craft, so every crafted copy has its
+    own row id before any copy-specific screen can use it (#34, 2026-10-03).
+
+    The client applies each craft itself BEFORE asking.  The town sphere/item
+    craft (Windows x86 0xA5FC50 / 0xA4EAC0; arm64 MyTownSphereMixScene::
+    createItem, MyTownItemMixScene::mixItem) spends Karma and materials and
+    calls GameUtils::incWarehouseItem (x86 0xD49790), which names each new row
+    of a max-stack-1 item 0x7FFFFFFF - itemId (store @0xD49AFE): nineteen
+    crafted copies, nineteen rows, one id.  The batch is queued when the craft
+    scenes go invisible (createItemMixConnectList, x86 0x384160 -- a new
+    request every 50 crafts, appended without dedupe) and StepScene (x86
+    ~0x829D70) sends it through accessPhp; parseTag (x86 0x493170) passes every
+    body key to parseBodyTag (x86 0x493770) whatever the request.  This reply
+    is therefore the first point after the local append, and nothing applies
+    the crafts again after it (StepScene's 4P5GELTF branch reads only the
+    Daily Task counters).
+
+    With {} here, the shared id reached the Equip Sphere list:
+    ItemSphereSelectScene builds each entry's frame id from IntToString(row
+    index) (x86 0x8D3565) and keys every sprite, label and visibility flag of
+    the row on it; setSphereList skips a row whose key already exists (x86
+    0x8D0F95).  N copies therefore shared one sprite set (the other rows draw
+    nothing; the labels follow whichever copy last flipped visibility), and
+    equip / lock / sell could not name one copy.
+    """
+
+    field warehouse_info type="[UserWarehouseInfo]" {
+        key "9wjrh74P"
+        doc "The complete positive inventory, unique row ids for every copy.  readParam @0x14060E0 clears first, so it replaces the local placeholder rows outright: whole warehouse only.  Sent on every accepted request, a refused or partly affordable batch included, because the client applied all of it locally."
+        optional #true
+    }
+    field item_favorite type="[ItemFavorite]" {
+        key "VSRPkdId"
+        doc """
+        The complete lock set, whenever this reply carries the warehouse.
+        GameResponseParser::parseBodyTag @0x139B3E8 (x86 0x4951B5) re-derives
+        every row's lock from ItemFavoriteList (UserWarehouseInfoList::
+        setFavorite) after BOTH VSRPkdId and 9wjrh74P, so the two together
+        settle on the server's set in either order.  A zero-row array never
+        reaches readParam, so an empty set changes nothing.
+        """
+        optional #true
+    }
+    field item_dictionary_info type="[UserItemDictionaryInfo]" {
+        key "bd5Rj6pN"
+        doc "Every item species ever stacked, sent with warehouse_info (merge with dedupe; see PresentReceiptResp)."
+        optional #true
+    }
 }

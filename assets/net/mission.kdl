@@ -653,7 +653,17 @@ json MissionNumInfo {
     field drop_info type="str" {
         key "LE6JkUp7"
         doc """
-        Packed waves: battleOrder|unitDrops|treasureDrops, separated by '@'.
+        Packed waves: battleOrder|unitDrop|treasureDrops, separated by '@'.
+        ONE capture per wave (round 4, client-confirmed on x86 fb4f3c25):
+        MissionDropInfoList::parse (x86 0x57FCB0, arm64 0x12671C8) splits '@'
+        then '|' and passes field [1] once to parseUnitDropInfo (x86 0x57F340,
+        arm64 0x126617C), which splits on ':' only into one drop:
+        slot:_:unitId:level:type[:extraSkill]; ' ' means no capture. Level and
+        type use a stream StrToInt (x86 0x65E760) that stops at a non-digit.
+        getObject (x86 0x20D090) takes the first record per battle order and
+        getDropUnit (x86 0x20B280) the first drop per slot, so a second capture
+        in a wave has no consumer: '-'-joined entries were read into the first
+        entry's type and extra skill. The server sends the first successful roll.
         Treasure entries split on '-' then '/' @0x1266644:
         monsterOrder/chestType/params. isMimic @0x12699DC is chestType != 1;
         the emitter uses 1 for ordinary rewards and 2 for Mimics.
@@ -984,6 +994,31 @@ json BattleMonsterGroupMst {
     field position type=str {
         key "3g8PW6x0"
         doc "Battlefield position formatted as x:y."
+    }
+
+    field item_drop type=str {
+        key "i30R8TAs"
+        doc """
+        Per-hit material drops: a comma list of `per:itemId:maxCount`
+        (round 8).  BattleMonsterGroupMstResponse::readParam (arm64 0x13CEDA4,
+        x86 key reference 0x4CEA55) stores it with setItemDrop; MonsterParty::
+        entryMonsters @0x10C1EC8 hands it to setMaterialDrop @0x10C2354, which
+        splits ',' then ':' into BattleUnitDropMaterial{dropPer (StrToFloat),
+        itemID, dropRest (StrToInt)} on the monster.  Each hit then rolls
+        BattleUnit::getDropMaterialPer @0x111F7B0: dropPer is a PERCENT, less
+        the monster's resist, times a mission bonus, plus buff/passive
+        material-drop-up (Fuu's item rate), while dropRest > 0 and the item
+        has an ItemMst row; MissionBattleManager::isDropMaterial turns it off
+        in raid, campaign and guild-raid battles.  What drops comes back in
+        MissionEnd's battle result item list and is credited there.
+        Live-format captures carry it on every row, e.g. "7:10000:3,7:10300:3"
+        (deploy/log/http_log_jE6Sp0q4_20260513_184738.log).  Optional and
+        omitted when the monster has no material drops, so every mission
+        authored without them is sent exactly as before.  The other drop
+        source, BattleGroupDataMstResponse (itemDropPer / maxItemDrop), has no
+        consumer in this build: its list is only touched by its own readParam.
+        """
+        optional #true
     }
 
     field unit_drop type=str {
