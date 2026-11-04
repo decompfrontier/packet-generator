@@ -17,7 +17,7 @@ pub fn generic_parse(
 ) -> Result<DataType, ParsingError> {
     let input = combinators::Input {
         input: LocatingSlice::new(input),
-        state: combinators::State {},
+        state: combinators::State::new(),
     };
 
     let parsing_res = combinators::parse_datatype.parse(input);
@@ -171,8 +171,18 @@ mod combinators {
 
     use winnow::{LocatingSlice, Stateful, prelude::*};
 
+    const MAX_DEPTH: usize = 128;
+
     #[derive(Clone, Debug)]
-    pub struct State {}
+    pub struct State {
+        depth: usize,
+    }
+
+    impl State {
+        pub const fn new() -> Self {
+            Self { depth: 0 }
+        }
+    }
 
     pub type Input<'i> = Stateful<LocatingSlice<&'i str>, State>;
 
@@ -366,7 +376,16 @@ mod combinators {
     }
 
     pub fn parse_datatype(input: &mut Input) -> PResult {
-        (
+        if input.state.depth >= MAX_DEPTH {
+            return Err(winnow::error::ErrMode::Cut(TypeError::error(format!(
+                "Reached maximum recursive depth ({}) when parsing datatype.",
+                MAX_DEPTH
+            ))));
+        }
+
+        input.state.depth += 1;
+
+        let res = (
             space0,
             alt((
                 parse_map,
@@ -385,7 +404,11 @@ mod combinators {
             )),
         )
             .map(|(_space, v)| v)
-            .parse_next(input)
+            .parse_next(input);
+
+        input.state.depth -= 1;
+
+        res
     }
 
     generate_intlike!(parse_i32, i32, I32);
@@ -952,7 +975,7 @@ mod combinators {
                 println!("{s}");
                 let mut input = Input {
                     input: LocatingSlice::new(&s),
-                    state: State {},
+                    state: State::new(),
                 };
                 let val = parse_datatype(&mut input);
                 println!("{val:#?}");
@@ -966,7 +989,7 @@ mod combinators {
             let s = "i32";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             println!("{val:?}");
@@ -978,7 +1001,7 @@ mod combinators {
             let s = "i32::str";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(
@@ -994,7 +1017,7 @@ mod combinators {
             let s = "i32::{str, foo}";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(
@@ -1010,7 +1033,7 @@ mod combinators {
             let s = "i32::int";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(
@@ -1026,7 +1049,7 @@ mod combinators {
             let s = "[i32]";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(val, Err(..)));
@@ -1037,7 +1060,7 @@ mod combinators {
             let s = "[i32::int]";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(val, Ok(DataType::Array { .. })));
@@ -1048,7 +1071,7 @@ mod combinators {
             let s = "[str]::sep(at)";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(
@@ -1065,7 +1088,7 @@ mod combinators {
             let s = "[str]::sep(comma)";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(
@@ -1082,7 +1105,7 @@ mod combinators {
             let s = "[str]::sep(colon)";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(
@@ -1099,7 +1122,7 @@ mod combinators {
             let s = "[i32::int]::size(1)";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(val, Ok(DataType::Array { .. })));
@@ -1110,7 +1133,7 @@ mod combinators {
             let s = "datetime";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(val, Ok(DataType::Datetime)));
@@ -1121,7 +1144,7 @@ mod combinators {
             let s = "datetime-unix";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(val, Ok(DataType::DatetimeUnix)));
@@ -1132,7 +1155,7 @@ mod combinators {
             let s = "Foo";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(
@@ -1154,7 +1177,7 @@ mod combinators {
             for &v in vals {
                 let mut input = Input {
                     input: LocatingSlice::new(v),
-                    state: State {},
+                    state: State::new(),
                 };
                 let val = parse_datatype(&mut input);
                 assert!(!matches!(val, Ok(DataType::String)));
@@ -1173,7 +1196,7 @@ mod combinators {
             let s = "%{i32::str => i64::str}";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(val, Ok(DataType::Map { .. })));
@@ -1184,7 +1207,7 @@ mod combinators {
             let s = "%{i32::str => %{i64::str => f32::int}}";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(val, Ok(DataType::Map { .. })));
@@ -1195,7 +1218,7 @@ mod combinators {
             let s = "[[[%{i32::{str} => %{i64::{str, foo(x, y, z)} => f32::{int, bar(x)}}}]::size(1)]::sep(comma)]";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(val, Ok(DataType::Array { .. })));
