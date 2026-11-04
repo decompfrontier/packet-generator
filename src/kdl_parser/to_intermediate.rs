@@ -13,9 +13,12 @@ use crate::{
             NumberEncoding as IntermediateNumberEncoding,
         },
     },
-    kdl_parser::schema::{
-        self, BoolEncoding, DataType as SchemaDataType, JsonDefinition as SchemaJsonDefinition,
-        JsonField as SchemaJsonField, NumberEncoding as SchemaNumberEncoding,
+    kdl_parser::{
+        Diagnostic,
+        schema::{
+            self, BoolEncoding, DataType as SchemaDataType, JsonDefinition as SchemaJsonDefinition,
+            JsonField as SchemaJsonField, NumberEncoding as SchemaNumberEncoding,
+        },
     },
 };
 
@@ -180,10 +183,14 @@ pub fn add_enum_definitions(
     }
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "At this point we know what Diagnostic to generate."
+)]
 pub fn add_json_definitions(
     registry: &mut DefinitionRegistry<Partial>,
     structs: Vec<SchemaJsonDefinition>,
-) {
+) -> Result<(), Diagnostic> {
     for struct_ in structs {
         let mut struct_def = Json::new(
             struct_.name,
@@ -194,7 +201,7 @@ pub fn add_json_definitions(
         );
 
         for field in struct_.fields {
-            struct_def.add_field(JsonField {
+            let res = struct_def.add_field(JsonField {
                 index: field.index,
                 name: field.name.clone().into(),
                 key: field.key.clone(),
@@ -203,8 +210,25 @@ pub fn add_json_definitions(
                 doc: field.doc,
                 span: field.span,
             });
+
+            if let Err(_already_exists) = res {
+                return Err(Diagnostic {
+                    message: format!(
+                        "JSON definition {} has multiple fields named {}",
+                        struct_def.name, field.name
+                    ),
+                    severity: miette::Severity::Error,
+                    source_info: field.source_info,
+                    span: field.span,
+                    help: None,
+                    label: None,
+                    related: vec![],
+                });
+            }
         }
 
         registry.insert(Definition::Json(struct_def));
     }
+
+    Ok(())
 }

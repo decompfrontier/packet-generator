@@ -153,8 +153,7 @@ pub(super) fn generate_json_cxx(
     let struct_name = super::struct_format(&json.name);
 
     let fields: String = json
-        .fields
-        .iter()
+        .fields_any_order()
         .map(|field| -> Result<String, GenerationError> {
             let field_name = super::struct_field_format(&field.name);
             let mapper = get_glz_mapper(&field_name, &field.type_, registry)?;

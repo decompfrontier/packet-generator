@@ -298,8 +298,7 @@ fn generate_json_cxx(
     // We could do this optimization because JSON has no ordering requirement.
 
     let fields: String = json
-        .fields
-        .iter()
+        .fields_any_order()
         .map(|field| -> Result<String, GenerationError> {
             let mut datatype = convert_datatype(&field.type_, registry)?;
 
@@ -338,7 +337,7 @@ fn generate_int_enum_cxx(
 ) -> Result<String, GenerationError> {
     let start = int_enum.start;
 
-    let mut variants_iter = int_enum.variants.iter().sorted_unstable_by_key(|a| a.index);
+    let mut variants_iter = int_enum.sorted_variants();
 
     let first_variant = variants_iter
         .next()
@@ -381,9 +380,7 @@ fn generate_str_enum_cxx(
     str_enum: &StringEnum,
 ) -> Result<String, GenerationError> {
     let variants = str_enum
-        .variants
-        .iter()
-        .sorted_unstable_by_key(|a| a.index)
+        .sorted_variants()
         .map(|variant| {
             let name = enum_variant_format(&variant.name);
             let doc = split_documentation(&variant.doc, 1);
@@ -440,7 +437,8 @@ mod tests {
             optional: false,
             doc: String::new(),
             span: (0, 0).into(),
-        });
+        })
+        .unwrap();
 
         let mut int_enum = IntEnum::new(TEST_NAME.to_owned(), 0, String::new(), 0);
 
@@ -486,7 +484,7 @@ mod tests {
 
         assert_eq!(
             TEST_GENERATOR
-                .json_field_name(TEST_DATA.json.fields.get(TEST_NAME).unwrap())
+                .json_field_name(TEST_DATA.json.find_field_by_name(TEST_NAME).unwrap())
                 .as_ref(),
             expected
         );
@@ -517,14 +515,16 @@ mod tests {
 
         assert_eq!(
             TEST_GENERATOR
-                .int_enum_variant_name(TEST_DATA.int_enum.variants.get(TEST_NAME).unwrap())
+                .int_enum_variant_name(TEST_DATA.int_enum.find_variant_by_name(TEST_NAME).unwrap())
                 .as_ref(),
             expected
         );
 
         assert_eq!(
             TEST_GENERATOR
-                .string_enum_variant_name(TEST_DATA.str_enum.variants.get(TEST_NAME).unwrap())
+                .string_enum_variant_name(
+                    TEST_DATA.str_enum.find_variant_by_name(TEST_NAME).unwrap()
+                )
                 .as_ref(),
             expected
         );

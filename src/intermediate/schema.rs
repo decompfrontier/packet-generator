@@ -1,9 +1,16 @@
-use std::{borrow::Borrow, collections::BTreeSet, num::NonZeroUsize, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashSet},
+    num::NonZeroUsize,
+    sync::Arc,
+};
 
 use miette::SourceSpan;
 use petgraph::graph::NodeIndex;
 
 use crate::kdl_parser::SourceInfo;
+
+#[derive(Clone, Copy, Debug)]
+pub struct FieldAlreadyExistsError;
 
 /// A weak reference to a [`Definition`]. Can be seen as being equivalent to
 /// [`std::sync::Weak`].
@@ -25,7 +32,7 @@ pub enum BoolEncoding {
     Bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Definition {
     Json(Json),
     IntEnum(IntEnum),
@@ -34,7 +41,7 @@ pub enum Definition {
 
 impl Definition {
     #[must_use]
-    pub const fn name(&self) -> &String {
+    pub fn name(&self) -> &str {
         match self {
             Self::Json(json) => &json.name,
             Self::IntEnum(int_enum) => &int_enum.name,
@@ -51,16 +58,16 @@ pub enum DefinitionEncoding {
     String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Json {
     /// The index of the definition in the given [source code](Self::source).
     pub index: usize,
 
     /// The name of the JSON definition.
-    pub name: String,
+    pub name: Arc<str>,
 
-    /// The fields inside the JSON definition.
-    pub fields: BTreeSet<JsonField>,
+    fields: BTreeSet<JsonField>,
+    field_names: HashSet<Arc<str>>,
 
     /// The documentation attached to the JSON definition.
     pub doc: String,
@@ -73,13 +80,119 @@ pub struct Json {
     pub span: SourceSpan,
 }
 
-impl Borrow<str> for Json {
-    fn borrow(&self) -> &str {
-        &self.name
+impl Json {
+    #[must_use]
+    pub fn new(
+        name: impl Into<Arc<str>>,
+        index: usize,
+        doc: String,
+        defined_in_source: Arc<SourceInfo>,
+        defined_in_span: SourceSpan,
+    ) -> Self {
+        Self {
+            index,
+            name: name.into(),
+            fields: BTreeSet::new(),
+            field_names: HashSet::new(),
+            doc,
+            source: defined_in_source,
+            span: defined_in_span,
+        }
+    }
+
+    /// Adds a field to the JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`FieldAlreadyExistsError`] if the field already exists.
+    pub fn add_field(&mut self, field: JsonField) -> Result<(), FieldAlreadyExistsError> {
+        if !self.field_names.insert(Arc::clone(&field.name)) || !self.fields.insert(field) {
+            return Err(FieldAlreadyExistsError {});
+        }
+
+        Ok(())
+    }
+
+    /// Removes a field from the JSON.
+    ///
+    /// Returns `false` if the field did not exist.
+    pub fn remove_field(&mut self, field: &JsonField) -> bool {
+        if self.fields.remove(field) {
+            self.field_names.remove(&field.name);
+
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns a reference to a [`JsonField`] named `name` contained inside
+    /// this [`Json`].
+    ///
+    /// Returns [`None`] if the field does not exist.
+    pub fn find_field_by_name(&self, name: impl AsRef<str>) -> Option<&JsonField> {
+        self.fields.iter().find(|f| *f.name == *name.as_ref())
+    }
+
+    /// Returns an iterator over [`JsonField`]s which is naturally sorted
+    /// on declaration order ([`JsonField::index`]).
+    ///
+    /// [`crate::generators::Generator`]s should call this instead of directly
+    /// accessing the field.
+    ///
+    /// ## Performance
+    ///
+    /// Currently, this is `O(1)`.
+    pub fn fields_sorted(&self) -> impl Iterator<Item = &JsonField> {
+        self.fields.iter()
+    }
+
+    /// Returns an iterator over [`JsonField`]s with unspecified order.
+    pub fn fields_any_order(&self) -> impl Iterator<Item = &JsonField> {
+        self.fields.iter()
+    }
+
+    /// Returns the number of [`JsonField`]s present in this [`Json`].
+    #[must_use]
+    pub fn field_count(&self) -> usize {
+        self.fields.len()
+    }
+
+    /// Applies a transformation to the [`JsonField`]s while still permitting
+    /// read-only access to the current [`Json`].
+    /// This is faster than `clone`-ing the underlying data storage, but
+    /// requires updating both [`Self::fields`] and [`Self::field_names`],
+    /// so it's gated under this method.
+    pub(crate) fn field_filter_map<F, E>(&mut self, mut f: F) -> Result<(), E>
+    where
+        F: FnMut(&Self, JsonField) -> Result<Option<JsonField>, E>,
+    {
+        let fields = std::mem::take(&mut self.fields)
+            .into_iter()
+            .filter_map(|field| f(self, field).transpose())
+            .collect::<Result<_, E>>();
+
+        self.fields = fields?;
+
+        self.field_names.clear();
+        for field in &self.fields {
+            self.field_names.insert(Arc::clone(&field.name));
+        }
+
+        Ok(())
     }
 }
 
-#[derive(Clone, Debug)]
+// TODO(anri): On deriving ParialEq/PartialOrd:
+//
+// I am unsure on what is the best course of action here, because in RDBMS-speak
+// this type would have primary key on `index` and (separate) unique constraints
+// on `index` and `name`.
+//
+// We don't really care about the other fields.
+// So, if we encounter two JSONs with the same `name`, I guess they should be
+// equal...? But I want sorting by `index` too...
+#[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 pub struct JsonField {
     pub index: usize,
     pub name: Arc<str>,
@@ -90,76 +203,10 @@ pub struct JsonField {
     pub span: SourceSpan,
 }
 
-impl Borrow<str> for JsonField {
-    fn borrow(&self) -> &str {
-        &self.name
-    }
-}
-
-impl PartialEq for JsonField {
-    fn eq(&self, other: &Self) -> bool {
-        self.index == other.index
-            && self.name == other.name
-            && self.key == other.key
-            && self.optional == other.optional
-            && self.doc == other.doc
-    }
-}
-
-impl Eq for JsonField {}
-
-impl PartialOrd for JsonField {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for JsonField {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        match self.index.cmp(&other.index) {
-            core::cmp::Ordering::Equal => {}
-            ord => return ord,
-        }
-        match self.name.cmp(&other.name) {
-            core::cmp::Ordering::Equal => {}
-            ord => return ord,
-        }
-        match self.key.cmp(&other.key) {
-            core::cmp::Ordering::Equal => {}
-            ord => return ord,
-        }
-        self.optional.cmp(&other.optional)
-    }
-}
-
-impl Json {
-    #[must_use]
-    pub const fn new(
-        name: String,
-        index: usize,
-        doc: String,
-        defined_in_source: Arc<SourceInfo>,
-        defined_in_span: SourceSpan,
-    ) -> Self {
-        Self {
-            index,
-            name,
-            fields: BTreeSet::new(),
-            doc,
-            source: defined_in_source,
-            span: defined_in_span,
-        }
-    }
-
-    pub fn add_field(&mut self, field: JsonField) -> bool {
-        self.fields.insert(field)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StringEnum {
     pub index: usize,
-    pub name: String,
+    pub name: Arc<str>,
     pub doc: String,
     pub variants: BTreeSet<StringEnumVariant>,
 }
@@ -172,12 +219,6 @@ pub struct StringEnumVariant {
     pub value: String,
 }
 
-impl Borrow<str> for StringEnumVariant {
-    fn borrow(&self) -> &str {
-        &self.name
-    }
-}
-
 impl PartialEq for StringEnumVariant {
     fn eq(&self, other: &Self) -> bool {
         self.index == other.index
@@ -186,10 +227,10 @@ impl PartialEq for StringEnumVariant {
 
 impl StringEnum {
     #[must_use]
-    pub const fn new(name: String, index: usize, doc: String) -> Self {
+    pub fn new(name: impl Into<Arc<str>>, index: usize, doc: String) -> Self {
         Self {
             index,
-            name,
+            name: name.into(),
             doc,
             variants: BTreeSet::new(),
         }
@@ -198,12 +239,20 @@ impl StringEnum {
     pub fn add_variant(&mut self, field: StringEnumVariant) -> bool {
         self.variants.insert(field)
     }
+
+    pub fn find_variant_by_name(&self, name: impl AsRef<str>) -> Option<&StringEnumVariant> {
+        self.variants.iter().find(|v| *v.name == *name.as_ref())
+    }
+
+    pub fn sorted_variants(&self) -> impl Iterator<Item = &StringEnumVariant> {
+        self.variants.iter()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct IntEnum {
     pub index: usize,
-    pub name: String,
+    pub name: Arc<str>,
     pub start: i128,
     pub doc: String,
     pub variants: BTreeSet<IntEnumVariant>,
@@ -217,18 +266,12 @@ pub struct IntEnumVariant {
     pub value: Option<i128>,
 }
 
-impl Borrow<str> for IntEnumVariant {
-    fn borrow(&self) -> &str {
-        &self.name
-    }
-}
-
 impl IntEnum {
     #[must_use]
-    pub const fn new(name: String, index: usize, doc: String, start: i128) -> Self {
+    pub fn new(name: impl Into<Arc<str>>, index: usize, doc: String, start: i128) -> Self {
         Self {
             index,
-            name,
+            name: name.into(),
             start,
             doc,
             variants: BTreeSet::new(),
@@ -237,6 +280,14 @@ impl IntEnum {
 
     pub fn add_variant(&mut self, field: IntEnumVariant) -> bool {
         self.variants.insert(field)
+    }
+
+    pub fn find_variant_by_name(&self, name: impl AsRef<str>) -> Option<&IntEnumVariant> {
+        self.variants.iter().find(|v| *v.name == *name.as_ref())
+    }
+
+    pub fn sorted_variants(&self) -> impl Iterator<Item = &IntEnumVariant> {
+        self.variants.iter()
     }
 }
 
@@ -281,7 +332,7 @@ pub enum ArraySize {
     Fixed(NonZeroUsize),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum DataType {
     I32 {
         encoding: NumberEncoding,

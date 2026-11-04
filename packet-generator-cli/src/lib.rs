@@ -70,16 +70,16 @@ mod tests {
 
         assert_eq!(foo.name(), "Foo");
         if let Definition::Json(j) = foo {
-            assert_eq!(j.fields.len(), 1);
-            assert!(j.fields.contains("bar"));
+            assert_eq!(j.field_count(), 1);
+            assert_ne!(j.find_field_by_name("bar"), None);
         } else {
             miette::bail!("Foo is not a JSON!");
         }
 
         assert_eq!(bar.name(), "Bar");
         if let Definition::Json(j) = bar {
-            assert_eq!(j.fields.len(), 1);
-            assert!(j.fields.contains("baz"));
+            assert_eq!(j.field_count(), 1);
+            assert_ne!(j.find_field_by_name("baz"), None);
         } else {
             miette::bail!("Bar is not a JSON!");
         }
@@ -87,7 +87,7 @@ mod tests {
         assert_eq!(baz.name(), "Baz");
         if let Definition::StringEnum(j) = baz {
             assert_eq!(j.variants.len(), 1);
-            assert!(j.variants.contains("test"));
+            assert_ne!(j.find_variant_by_name("test"), None);
         } else {
             miette::bail!("Baz is not a string enum!");
         }

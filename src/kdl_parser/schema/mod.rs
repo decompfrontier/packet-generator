@@ -101,7 +101,7 @@ impl From<StringEnumDefinition> for crate::intermediate::schema::StringEnum {
 
         Self {
             index: value.index,
-            name: value.name,
+            name: value.name.into(),
             doc: value.doc,
             variants: members,
         }
@@ -160,7 +160,7 @@ impl From<IntEnumDefinition> for crate::intermediate::schema::IntEnum {
         Self {
             index: value.index,
             start: value.start,
-            name: value.name,
+            name: value.name.into(),
             doc: value.doc,
             variants: members,
         }

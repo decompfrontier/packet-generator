@@ -63,7 +63,7 @@ pub fn document_to_definitions(document: Document) -> Result<DefinitionRegistry,
     let mut registry = DefinitionRegistry::new();
 
     to_intermediate::add_enum_definitions(&mut registry, document.0.enum_definitions);
-    to_intermediate::add_json_definitions(&mut registry, document.0.json_definitions);
+    to_intermediate::add_json_definitions(&mut registry, document.0.json_definitions)?;
 
     registry.finalize()
 }

@@ -63,6 +63,98 @@ fn extract_dependency_from_field(datatype: &DataType) -> Vec<DefinitionRef> {
     ret
 }
 
+#[expect(clippy::result_large_err, reason = "We can take the performance hit.")]
+fn resolve_unknown_definitions(
+    target_definition: DefinitionRef,
+    json: &Json,
+    field_name: &str,
+    field_span: SourceSpan,
+    datatype: &mut DataType,
+    names: &HashMap<Arc<str>, DefinitionRef>,
+    missing_edges: &mut Vec<(DefinitionRef, DefinitionRef)>,
+) -> Result<(), Diagnostic> {
+    match datatype {
+        DataType::Unknown { name, encoding } => {
+            let name: &str = name;
+            let idx = names.get(name).ok_or_else(|| Diagnostic {
+                message: format!("could not find definition `{name}`"),
+                severity: miette::Severity::Error,
+                source_info: Arc::clone(&json.source),
+                span: field_span,
+                help: None,
+                label: None,
+                related: vec![Diagnostic {
+                    message: format!(
+                        "the definition {name} is used inside field `{}::{}`",
+                        json.name, field_name
+                    ),
+                    severity: miette::Severity::Advice,
+                    source_info: Arc::clone(&json.source),
+                    span: field_span,
+                    help: None,
+                    label: None,
+                    related: vec![],
+                }],
+            })?;
+
+            missing_edges.push((*idx, target_definition));
+
+            *datatype = DataType::Definition {
+                encoding: *encoding,
+                definition: *idx,
+            };
+        }
+
+        DataType::Array { inner_type, .. } | DataType::StringArray { inner_type, .. } => {
+            resolve_unknown_definitions(
+                target_definition,
+                json,
+                field_name,
+                field_span,
+                Arc::make_mut(inner_type),
+                names,
+                missing_edges,
+            )?;
+        }
+
+        DataType::Map { key, value } => {
+            resolve_unknown_definitions(
+                target_definition,
+                json,
+                field_name,
+                field_span,
+                Arc::make_mut(key),
+                names,
+                missing_edges,
+            )?;
+
+            resolve_unknown_definitions(
+                target_definition,
+                json,
+                field_name,
+                field_span,
+                Arc::make_mut(value),
+                names,
+                missing_edges,
+            )?;
+        }
+
+        DataType::I32 { .. }
+        | DataType::U32 { .. }
+        | DataType::I64 { .. }
+        | DataType::U64 { .. }
+        | DataType::F32 { .. }
+        | DataType::F64
+        | DataType::Bool { .. }
+        | DataType::String
+        | DataType::Datetime
+        | DataType::DatetimeUnix
+        | DataType::Definition { .. } => {}
+    }
+
+    Ok(())
+}
+
 mod sealed {
     pub trait RegistryState {}
 }
@@ -98,7 +190,7 @@ impl sealed::RegistryState for Complete {}
 #[derive(Debug, Clone)]
 pub struct DefinitionRegistry<T: sealed::RegistryState = Complete> {
     definitions: StableDiGraph<Definition, ()>,
-    names: HashMap<String, DefinitionRef>,
+    names: HashMap<Arc<str>, DefinitionRef>,
     _private: std::marker::PhantomData<T>,
 }
 
@@ -152,27 +244,36 @@ impl DefinitionRegistry<Partial> {
     /// Inserts a [`Definition`] into the registry and returns a
     /// [reference](DefinitionRef) to it.
     pub fn insert(&mut self, definition: Definition) -> DefinitionRef {
-        #[expect(clippy::single_match_else, reason = "May add more cases in the future")]
         match definition {
             Definition::Json(ref json) => {
                 let mut dependencies = vec![];
 
-                for field in &json.fields {
+                for field in json.fields_any_order() {
                     dependencies.append(&mut extract_dependency_from_field(&field.type_));
                 }
 
-                let name = definition.name().clone();
-                let this_def_idx = self.definitions.add_node(definition);
-                self.names.insert(name, this_def_idx);
+                let this_def_idx = self
+                    .names
+                    .entry(Arc::clone(&json.name))
+                    .or_insert_with(|| self.definitions.add_node(definition));
+
                 for &dependency in &dependencies {
-                    self.definitions.add_edge(dependency, this_def_idx, ());
+                    self.definitions.add_edge(dependency, *this_def_idx, ());
                 }
 
-                this_def_idx
+                *this_def_idx
             }
 
-            _ => {
-                let name = definition.name().clone();
+            Definition::IntEnum(ref int_enum) => {
+                let name = Arc::clone(&int_enum.name);
+                let idx = self.definitions.add_node(definition);
+                self.names.insert(name, idx);
+
+                idx
+            }
+
+            Definition::StringEnum(ref string_enum) => {
+                let name = Arc::clone(&string_enum.name);
                 let idx = self.definitions.add_node(definition);
                 self.names.insert(name, idx);
 
@@ -196,68 +297,36 @@ impl DefinitionRegistry<Partial> {
         for node_idx in &all_nodes {
             let node = &mut self.definitions[*node_idx];
 
+            // TODO(anri): we should let the registry return itself on error,
+            // so the error is recoverable.
+            // But this is sketchy with the std::mem::take below since it may
+            // result in a possible empty field.
             if let Definition::Json(json) = node {
-                let fields = json
-                    .fields
-                    .iter()
-                    .map(|field| -> Result<_, Diagnostic> {
-                        let mut f = field.clone();
+                let Some(myself_definition) = self.names.get(&json.name) else {
+                    unreachable!(
+                        "Cannot find definition `{}`, which is myself (I was added to the registry before)",
+                        json.name
+                    );
+                };
 
-                        if let DataType::Unknown { encoding, name } = &field.type_ {
-                            let idx = self.names.get(name).ok_or_else(|| Diagnostic {
-                                message: format!("could not find definition `{name}`"),
-                                severity: miette::Severity::Error,
-                                source_info: Arc::clone(&json.source),
-                                span: field.span,
-                                help: None,
-                                label: None,
-                                related: vec![Diagnostic {
-                                    message: format!(
-                                        "the definition {name} is used inside field `{}::{}`",
-                                        json.name, field.name
-                                    ),
-                                    severity: miette::Severity::Advice,
-                                    source_info: Arc::clone(&json.source),
-                                    span: field.span,
-                                    help: None,
-                                    label: None,
-                                    related: vec![],
-                                }],
-                            })?;
+                json.field_filter_map(|json, mut field| -> Result<_, Diagnostic> {
+                    resolve_unknown_definitions(
+                        *myself_definition,
+                        json,
+                        &field.name,
+                        field.span,
+                        &mut field.type_,
+                        &self.names,
+                        &mut missing_edges,
+                    )?;
 
-                            f.type_ = DataType::Definition {
-                                encoding: *encoding,
-                                definition: *idx,
-                            };
-
-                            let Some(target_definition) = self.names.get(&json.name) else {
-                                return Err(Diagnostic {
-                                    message: format!(
-                                        "could not find definition `{}`, which is myself!",
-                                        json.name
-                                    ),
-                                    severity: miette::Severity::Error,
-                                    source_info: Arc::clone(&json.source),
-                                    span: json.span,
-                                    help: None,
-                                    label: None,
-                                    related: vec![],
-                                });
-                            };
-
-                            missing_edges.push((idx, target_definition));
-                        }
-
-                        Ok(f)
-                    })
-                    .collect::<Result<_, Diagnostic>>();
-
-                json.fields = fields?;
+                    Ok(Some(field))
+                })?;
             }
         }
 
         for (source, destination) in &missing_edges {
-            self.definitions.add_edge(**source, **destination, ());
+            self.definitions.add_edge(*source, *destination, ());
         }
 
         Ok(DefinitionRegistry {
@@ -354,7 +423,7 @@ mod tests {
                 Arc::clone(&source),
                 SourceSpan::from((0, 0)),
             );
-            s.add_field(field);
+            s.add_field(field).unwrap();
 
             definitions.insert(Definition::Json(s));
         };
@@ -384,7 +453,7 @@ mod tests {
                 source,
                 SourceSpan::from((0, 0)),
             );
-            s.add_field(field);
+            s.add_field(field).unwrap();
 
             definitions.insert(Definition::Json(s));
         };

@@ -163,7 +163,7 @@ mod tests {
     fn generator_can_read_json_name() {
         let generator = MockGenerator {};
         let definition = Json::new(
-            "Foo".into(),
+            "Foo",
             0,
             "a".into(),
             Arc::new(SourceInfo {
