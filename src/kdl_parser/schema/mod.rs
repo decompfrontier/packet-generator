@@ -190,25 +190,25 @@ pub struct HTTPProperty {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum JsonEncoding {
-    Json,
+pub enum DefinitionEncoding {
+    Native,
     String,
 }
 
-impl Display for JsonEncoding {
+impl Display for DefinitionEncoding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Json => write!(f, "json"),
+            Self::Native => write!(f, "native"),
             Self::String => write!(f, "str"),
         }
     }
 }
 
-impl From<JsonEncoding> for crate::intermediate::schema::JsonEncoding {
-    fn from(value: JsonEncoding) -> Self {
+impl From<DefinitionEncoding> for crate::intermediate::schema::DefinitionEncoding {
+    fn from(value: DefinitionEncoding) -> Self {
         match value {
-            JsonEncoding::Json => Self::Json,
-            JsonEncoding::String => Self::String,
+            DefinitionEncoding::Native => Self::Native,
+            DefinitionEncoding::String => Self::String,
         }
     }
 }
@@ -375,7 +375,7 @@ pub enum DataType {
     // Tuple(Vec<DataType>),
     Custom {
         name: String,
-        encoding: JsonEncoding,
+        encoding: DefinitionEncoding,
     },
 }
 

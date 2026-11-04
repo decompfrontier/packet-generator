@@ -1,7 +1,7 @@
 use std::{str::FromStr, sync::Arc};
 
 use kdl::KdlNode;
-use miette::Severity;
+use miette::{Severity, SourceSpan};
 
 use crate::kdl_parser::{
     Diagnostic, ParsingError, SourceInfo,
@@ -40,7 +40,7 @@ pub fn parse_data_definition(
         .map(|prop| {
             prop.as_string().ok_or_else(|| {
                 ParsingError::from(Diagnostic {
-                    message: format!("property `{DEFAULT_ENCODING_PROPERTY}` in JSON definition `Foo` is not a string"),
+                    message: format!("property `{DEFAULT_ENCODING_PROPERTY}` in JSON definition `{name}` is not a string"),
                     severity: Severity::Error,
                     source_info: Arc::clone(source_code),
                     span: definition.span(),
@@ -205,12 +205,17 @@ fn parse_field(
                 related: vec![],
             }))?;
 
-        generic_parse(
-            datatype_str,
-            maybe_encoding,
-            &source_code,
-            datatype_entry.span(),
-        )
+        let entry_span = datatype_entry.span();
+        let value_repr = datatype_entry
+            .format()
+            .map(|f| f.value_repr.as_str())
+            .unwrap_or_default();
+        let value_span = SourceSpan::from(
+            (entry_span.offset() + entry_span.len() - value_repr.len())
+                ..(entry_span.offset() + entry_span.len()),
+        );
+
+        generic_parse(datatype_str, maybe_encoding, &source_code, value_span)
     }?;
 
     let children = node.extract_children(ErrorContext {

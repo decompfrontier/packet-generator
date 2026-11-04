@@ -44,8 +44,10 @@ impl Definition {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum JsonEncoding {
-    Json,
+/// How a [`Definition`] should be (de)serialized, if either in their native
+/// natural state or as a string.
+pub enum DefinitionEncoding {
+    Native,
     String,
 }
 
@@ -330,12 +332,12 @@ pub enum DataType {
     },
 
     Definition {
-        encoding: JsonEncoding,
+        encoding: DefinitionEncoding,
         definition: DefinitionRef,
     },
 
     Unknown {
-        encoding: JsonEncoding,
+        encoding: DefinitionEncoding,
         name: String,
     },
 }
@@ -358,8 +360,11 @@ pub mod arbitrary {
         ]
     }
 
-    pub fn arbitrary_json_encoding() -> impl Strategy<Value = JsonEncoding> {
-        prop_oneof![Just(JsonEncoding::Json), Just(JsonEncoding::String)]
+    pub fn arbitrary_json_encoding() -> impl Strategy<Value = DefinitionEncoding> {
+        prop_oneof![
+            Just(DefinitionEncoding::Native),
+            Just(DefinitionEncoding::String)
+        ]
     }
 
     pub fn arbitrary_array_size() -> impl Strategy<Value = ArraySize> {

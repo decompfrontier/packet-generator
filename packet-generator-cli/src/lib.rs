@@ -73,7 +73,7 @@ mod tests {
             assert_eq!(j.fields.len(), 1);
             assert!(j.fields.contains("bar"));
         } else {
-            miette::bail!("Foo is not a JSON!")
+            miette::bail!("Foo is not a JSON!");
         }
 
         assert_eq!(bar.name(), "Bar");
@@ -81,7 +81,7 @@ mod tests {
             assert_eq!(j.fields.len(), 1);
             assert!(j.fields.contains("baz"));
         } else {
-            miette::bail!("Bar is not a JSON!")
+            miette::bail!("Bar is not a JSON!");
         }
 
         assert_eq!(baz.name(), "Baz");
@@ -89,7 +89,7 @@ mod tests {
             assert_eq!(j.variants.len(), 1);
             assert!(j.variants.contains("test"));
         } else {
-            miette::bail!("Baz is not a string enum!")
+            miette::bail!("Baz is not a string enum!");
         }
 
         Ok(())

@@ -249,7 +249,7 @@ fn convert_datatype(
 
         DataType::Definition {
             definition: weak,
-            encoding: JsonEncoding::Json,
+            encoding: DefinitionEncoding::Native,
         } => {
             let definition = registry.get(*weak);
             match *definition {
@@ -264,7 +264,7 @@ fn convert_datatype(
 
         DataType::Definition {
             definition: _,
-            encoding: JsonEncoding::String,
+            encoding: DefinitionEncoding::String,
         } => {
             // TODO(anri): Handle JSON string encoding
             todo!("String-encoded JSONs are not implemented yet.");

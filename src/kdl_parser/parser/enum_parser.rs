@@ -26,7 +26,8 @@ pub fn parse_int_enum_definition(
         },
     )?;
 
-    // TODO(arves): decide if this should be optional at best or removed entirely?
+    // TODO(arves): decide if this should be optional at best or removed
+    // entirely?
     let start = definition.extract_property_int(
         "start",
         ErrorContext {

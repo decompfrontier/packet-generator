@@ -370,7 +370,7 @@ mod tests {
                 key: String::from("bar"),
                 type_: DataType::Definition {
                     definition: foo_struct,
-                    encoding: JsonEncoding::Json,
+                    encoding: DefinitionEncoding::Native,
                 },
                 optional: false,
                 doc: String::from("some documentation"),
@@ -400,17 +400,15 @@ mod tests {
     proptest! {
         #[test]
         fn must_not_extract_dependency_from_primitive(datatype in arbitrary_primitive_datatype()) {
-            assert!(
-                extract_dependency_from_field(&datatype)
-                .is_empty()
+            assert_eq!(
+                extract_dependency_from_field(&datatype), []
             );
         }
 
         #[test]
         fn must_extract_dependency_from_definition(datatype in arbitrary_non_primitive_datatype()) {
-            assert!(
-                !extract_dependency_from_field(&datatype)
-                .is_empty()
+            assert_ne!(
+                extract_dependency_from_field(&datatype), []
             );
         }
     }
