@@ -22,10 +22,21 @@ use crate::{
     },
 };
 
+const MAX_RECURSION_LIMIT: usize = 128;
+
 fn convert_datatype_recursive(
     type_: &schema::DataType,
     registry: &mut DefinitionRegistry<Partial>,
+    mut depth: usize,
 ) -> intermediate::DataType {
+    // TODO(anri): make this a error recoverable.
+    assert!(
+        depth < MAX_RECURSION_LIMIT,
+        "This DataType is huge: reached recursion limit ({MAX_RECURSION_LIMIT})."
+    );
+
+    depth += 1;
+
     match type_ {
         SchemaDataType::I32 { encoding } => match encoding {
             SchemaNumberEncoding::String => IntermediateDataType::I32 {
@@ -94,7 +105,7 @@ fn convert_datatype_recursive(
         SchemaDataType::String => IntermediateDataType::String,
 
         SchemaDataType::Array { inner, size } => IntermediateDataType::Array {
-            inner_type: Arc::new(convert_datatype_recursive(inner, registry)),
+            inner_type: Arc::new(convert_datatype_recursive(inner, registry, depth)),
             size: (*size).into(),
         },
 
@@ -110,33 +121,33 @@ fn convert_datatype_recursive(
             match separator {
                 schema::ArraySeparator::Comma => intermediate::DataType::StringArray {
                     separator: intermediate::ArraySeparator::Comma,
-                    inner_type: Arc::new(convert_datatype_recursive(inner, registry)),
+                    inner_type: Arc::new(convert_datatype_recursive(inner, registry, depth)),
                     size,
                 },
 
                 schema::ArraySeparator::Pipe => intermediate::DataType::StringArray {
                     separator: intermediate::ArraySeparator::Pipe,
-                    inner_type: Arc::new(convert_datatype_recursive(inner, registry)),
+                    inner_type: Arc::new(convert_datatype_recursive(inner, registry, depth)),
                     size,
                 },
 
                 schema::ArraySeparator::At => intermediate::DataType::StringArray {
                     separator: intermediate::ArraySeparator::At,
-                    inner_type: Arc::new(convert_datatype_recursive(inner, registry)),
+                    inner_type: Arc::new(convert_datatype_recursive(inner, registry, depth)),
                     size,
                 },
 
                 schema::ArraySeparator::Colon => intermediate::DataType::StringArray {
                     separator: intermediate::ArraySeparator::Colon,
-                    inner_type: Arc::new(convert_datatype_recursive(inner, registry)),
+                    inner_type: Arc::new(convert_datatype_recursive(inner, registry, depth)),
                     size,
                 },
             }
         }
 
         SchemaDataType::Map { key, value } => intermediate::DataType::Map {
-            key: Arc::new(convert_datatype_recursive(key, registry)),
-            value: Arc::new(convert_datatype_recursive(value, registry)),
+            key: Arc::new(convert_datatype_recursive(key, registry, depth)),
+            value: Arc::new(convert_datatype_recursive(value, registry, depth)),
         },
 
         SchemaDataType::Custom { encoding, name } => {
@@ -159,7 +170,7 @@ fn convert_json_datatype(
     schema_field: &SchemaJsonField,
     registry: &mut DefinitionRegistry<Partial>,
 ) -> IntermediateDataType {
-    convert_datatype_recursive(&schema_field.r#type, registry)
+    convert_datatype_recursive(&schema_field.r#type, registry, 0)
 }
 
 pub fn add_enum_definitions(
