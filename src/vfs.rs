@@ -8,6 +8,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[must_use]
+pub const fn kilobytes(n: usize) -> usize {
+    n * 1024
+}
+
+#[must_use]
+pub const fn megabytes(n: usize) -> usize {
+    n * kilobytes(1).saturating_pow(2)
+}
+
+#[must_use]
+pub const fn gigabytes(n: usize) -> usize {
+    n * kilobytes(1).saturating_pow(3)
+}
+
 /// A valid reference to a path for the VFS.
 ///
 /// This type should only be constructed by a [`Vfs::normalize_path`].
@@ -120,13 +135,27 @@ pub trait Vfs {
     /// # Errors
     ///
     /// May return `Err` when reading the file at `path`.
-    fn read_file_to_string(&self, path: &VfsPath) -> Result<String, std::io::Error>;
+    fn read_file_to_string(
+        &self,
+        path: &VfsPath,
+        max_length: usize,
+    ) -> Result<String, std::io::Error>;
 }
 
 pub struct DefaultFS;
 
 impl VfsSanitize for DefaultFS {
     fn sanitize(path: &Path) -> Result<PathBuf, std::io::Error> {
+        if path.is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "The given path \"{}\" is a symlink. The parser does not follow symlinks.",
+                    path.display()
+                ),
+            ));
+        }
+
         path.canonicalize()
     }
 }
@@ -136,7 +165,32 @@ impl Vfs for DefaultFS {
         VfsPathBuf::new_from_vfs::<Self>(path)
     }
 
-    fn read_file_to_string(&self, path: &VfsPath) -> Result<String, std::io::Error> {
+    fn read_file_to_string(
+        &self,
+        path: &VfsPath,
+        max_length: usize,
+    ) -> Result<String, std::io::Error> {
+        let metadata = path.inner.metadata()?;
+
+        let len = usize::try_from(metadata.len()).map_err(|e| {
+            std::io::Error::other(format!(
+                "File size for \"{}\" bigger than usize::MAX: {e}",
+                path.inner.display()
+            ))
+        })?;
+
+        if len > max_length {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::FileTooLarge,
+                format!(
+                    "File \"{}\" is too large! {}KB > {}KB",
+                    path.inner.display(),
+                    len / kilobytes(1),
+                    max_length / kilobytes(1)
+                ),
+            ));
+        }
+
         std::fs::read_to_string(&path.inner)
     }
 }
@@ -183,7 +237,11 @@ impl Vfs for InMemoryFS {
         }
     }
 
-    fn read_file_to_string(&self, path: &VfsPath) -> Result<String, std::io::Error> {
+    fn read_file_to_string(
+        &self,
+        path: &VfsPath,
+        _max_length: usize,
+    ) -> Result<String, std::io::Error> {
         self.files.get(path).map(ToOwned::to_owned).ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -279,7 +337,9 @@ mod tests {
 
         let () = fs.add_file(&path, "abcd").expect("can add file");
 
-        let content = fs.read_file_to_string(&path).expect("can read file");
+        let content = fs
+            .read_file_to_string(&path, gigabytes(1))
+            .expect("can read file");
 
         assert_eq!(content, "abcd");
     }

@@ -13,12 +13,14 @@ use crate::{
         Diagnostic, ParserOpts, ParsingError, ParsingWarnings, SourceInfo,
         schema::{EnumDefinition, RawDocument},
     },
-    vfs::{Vfs, VfsPathBuf},
+    vfs::{Vfs, VfsPathBuf, megabytes},
 };
 
 pub mod enum_parser;
 pub mod json_parser;
 pub mod type_parser;
+
+const MAX_FILE_SIZE: usize = megabytes(512);
 
 /// Used when including other files.
 const IMPORT_NODE_NAME: &str = "import";
@@ -596,7 +598,9 @@ fn parse_single_document<V: Vfs>(
     )?;
 
     for (path, canonical_path) in unvisited_includes {
-        let other_document_content = opts.vfs.read_file_to_string(&V::normalize_path(&path)?)?;
+        let other_document_content = opts
+            .vfs
+            .read_file_to_string(&V::normalize_path(&path)?, MAX_FILE_SIZE)?;
         let other_document = UnparsedKdl {
             content: Cow::Owned(other_document_content),
             path: Cow::Owned(path),
