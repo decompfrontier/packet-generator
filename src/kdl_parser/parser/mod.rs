@@ -602,7 +602,17 @@ fn parse_single_document<V: Vfs>(
             path: Cow::Owned(path),
         };
 
-        previously_visited_documents.insert(canonical_path);
+        // Prevent double-inclusion from parsing twice. That is, this:
+        //
+        // ```kdl
+        // import "foo.kdl"
+        // import "foo.kdl"
+        // ```
+        //
+        // Should read `foo.kdl` once.
+        if !previously_visited_documents.insert(canonical_path) {
+            continue;
+        }
 
         let ParseSingleDocumentResult {
             document: other_root,
