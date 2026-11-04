@@ -1,6 +1,6 @@
 json ReceipeMst {
     doc "TODO"
-    
+
     field id type="i32::str"  {
         key "4HqhTf3a"
         doc "TODO"
