@@ -9,7 +9,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use packet_generator::{
     intermediate::DefinitionRegistry,
     kdl_parser::{ParserOpts, ParsingError, ParsingWarnings, UnparsedKdl},
-    vfs::{InMemoryFS, VfsPath},
+    vfs::{InMemoryFS, Vfs, VfsPath},
 };
 use std::path::PathBuf;
 
@@ -76,11 +76,15 @@ fn criterion_benchmark(c: &mut Criterion) {
 
     {
         let (main_content, path, opts) = build_stresstest_input();
+        let path = opts
+            .vfs()
+            .normalize_path(path)
+            .expect("We control the files");
         group.bench_with_input(
             criterion::BenchmarkId::from_parameter("stress-test files"),
             &(main_content, path, &opts),
             |b, input| {
-                let unparsed_kdl = UnparsedKdl::new(input.0, &input.1);
+                let unparsed_kdl = UnparsedKdl::new(&input.1);
                 let files = &[unparsed_kdl];
                 b.iter_with_large_drop(|| parse_files(files, input.2));
             },
@@ -89,11 +93,15 @@ fn criterion_benchmark(c: &mut Criterion) {
 
     {
         let (main_content, path, opts) = build_gamefrontier_input();
+        let path = opts
+            .vfs()
+            .normalize_path(path)
+            .expect("We control the files");
         group.bench_with_input(
             criterion::BenchmarkId::from_parameter("Brave Frontier files"),
             &(main_content, path, &opts),
             |b, input| {
-                let unparsed_kdl = UnparsedKdl::new(input.0, &input.1);
+                let unparsed_kdl = UnparsedKdl::new(&input.1);
                 let files = &[unparsed_kdl];
                 b.iter_with_large_drop(|| parse_files(files, input.2));
             },

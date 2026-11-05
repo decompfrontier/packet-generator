@@ -2,7 +2,7 @@ use itertools::Itertools;
 use miette::{Context, IntoDiagnostic};
 use packet_generator::{
     kdl_parser::{ParserOpts, ParsingWarnings, UnparsedKdl, schema::RawDocument},
-    vfs::VfsPath,
+    vfs::{Vfs, VfsPath},
 };
 
 /// Reads KDL in a directory for the CLI.
@@ -18,15 +18,14 @@ pub fn read_all_kdls_from_directory(
         .into_diagnostic()
         .wrap_err_with(|| format!("error creating glob pattern for '{}'", input.display()))?;
 
+    let vfs = parser_opts.vfs();
+
     let paths = files_to_read
         .process_results(|maybe_paths| {
             maybe_paths
                 .map(|p| -> Result<_, miette::Report> {
-                    let kdl_document_content = std::fs::read_to_string(&p)
-                        .into_diagnostic()
-                        .wrap_err("cannot read file")?;
-
-                    Ok(UnparsedKdl::new_owned(kdl_document_content, p))
+                    let p = vfs.normalize_path(p).into_diagnostic()?;
+                    Ok(UnparsedKdl::new_owned(p))
                 })
                 .collect::<Result<Vec<_>, _>>()
         })

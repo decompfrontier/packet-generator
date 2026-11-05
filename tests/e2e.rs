@@ -16,7 +16,7 @@ use packet_generator::{
     },
     intermediate::DefinitionRegistry,
     kdl_parser::{ParserOpts, ParsingWarnings, UnparsedKdl},
-    vfs::DefaultFS,
+    vfs::{DefaultFS, Vfs},
 };
 use stringcase::Caser;
 
@@ -29,8 +29,11 @@ fn setup_e2e_registry(main_file: PathBuf) -> (DefinitionRegistry, ParsingWarning
         ParserOpts::new(vfs)
     };
     let path = PathBuf::from(PROJECT_DIR).join(main_file);
-    let document = std::fs::read_to_string(&path).expect("this is a test, we control the string");
-    let unparsed_kdl = UnparsedKdl::new(&document, &path);
+    let path = parser_opts
+        .vfs()
+        .normalize_path(path)
+        .expect("We control the test");
+    let unparsed_kdl = UnparsedKdl::new(&path);
     packet_generator::parse_kdl(&[unparsed_kdl], &parser_opts)
         .map_err(miette::Report::from)
         .expect("we control the files")

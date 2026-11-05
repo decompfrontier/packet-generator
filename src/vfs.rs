@@ -48,6 +48,25 @@ impl VfsPath {
     pub fn display(&self) -> impl Display {
         self.inner.display()
     }
+
+    #[must_use]
+    pub fn parent(&self) -> Option<&Self> {
+        self.inner
+            .parent()
+            // SAFETY: Getting the parent is fine.
+            .map(|p| unsafe { Self::new_unchecked(p) })
+    }
+
+    #[must_use]
+    pub fn to_string_lossy(&self) -> Cow<'_, str> {
+        self.inner.to_string_lossy()
+    }
+}
+
+impl AsRef<Path> for VfsPath {
+    fn as_ref(&self) -> &Path {
+        &self.inner
+    }
 }
 
 impl ToOwned for VfsPath {
@@ -82,6 +101,26 @@ impl VfsPathBuf {
     pub unsafe fn new_unchecked(path: impl Into<PathBuf>) -> Self {
         Self { inner: path.into() }
     }
+
+    #[must_use]
+    pub fn new_empty() -> Self {
+        Self {
+            inner: PathBuf::from(""),
+        }
+    }
+
+    #[must_use]
+    pub fn parent(&self) -> Option<&VfsPath> {
+        self.inner
+            .parent()
+            // SAFETY: Getting the parent is safe.
+            .map(|p| unsafe { VfsPath::new_unchecked(p) })
+    }
+
+    #[must_use]
+    pub fn to_string_lossy(&self) -> Cow<'_, str> {
+        self.inner.to_string_lossy()
+    }
 }
 
 impl Deref for VfsPathBuf {
@@ -112,13 +151,6 @@ pub(crate) trait VfsSanitize {
     ///
     /// The error-conditions depend on the underlying implementation.
     fn sanitize(&self, path: impl AsRef<Path>) -> Result<PathBuf, std::io::Error>;
-}
-
-impl VfsPathBuf {
-    #[must_use]
-    pub fn to_string_lossy(&self) -> Cow<'_, str> {
-        self.inner.to_string_lossy()
-    }
 }
 
 /// A Virtual File System trait for generically reading files.

@@ -33,13 +33,8 @@ fn main() -> Result<(), miette::Report> {
                 ParserOpts::new(vfs)
             };
 
-            let path = PathBuf::from(input);
-
-            let kdl_document_content = std::fs::read_to_string(&path)
-                .map_err(|e| miette::miette!(e))
-                .wrap_err_with(|| format!("cannot open file: {}", path.display()))?;
-
-            let unparsed_document = UnparsedKdl::new(&kdl_document_content, &path);
+            let path = parser_opts.vfs().normalize_path(input).into_diagnostic()?;
+            let unparsed_document = UnparsedKdl::new_owned(path);
 
             let (doc, warnings) =
                 packet_generator::kdl_parser::raw_parse_kdl(&[unparsed_document], &parser_opts)?;
@@ -69,17 +64,14 @@ fn main() -> Result<(), miette::Report> {
 
             let vfs = parser_opts.vfs();
 
-            let input_path = PathBuf::from(&input);
+            let path = vfs.normalize_path(&input).into_diagnostic()?;
 
-            let (doc, warnings) = if input_path.is_dir() {
-                let path = vfs.normalize_path(&input_path).into_diagnostic()?;
+            let disk_path = PathBuf::from(&input);
+
+            let (doc, warnings) = if disk_path.is_dir() {
                 read_all_kdls_from_directory(&path, &parser_opts)?
             } else {
-                let kdl_document_content = std::fs::read_to_string(&input_path)
-                    .map_err(|e| miette::miette!(e))
-                    .wrap_err_with(|| format!("cannot open file: {}", input_path.display()))?;
-
-                let unparsed_document = UnparsedKdl::new(&kdl_document_content, &input_path);
+                let unparsed_document = UnparsedKdl::new_owned(path);
                 packet_generator::kdl_parser::raw_parse_kdl(&[unparsed_document], &parser_opts)?
             };
 
@@ -119,19 +111,19 @@ fn main() -> Result<(), miette::Report> {
             let sources = generator
                 .generate(
                     &definitions,
-                    input_path
+                    disk_path
                         .file_stem()
                         .ok_or_else(|| {
                             miette!(
                                 "could not obtain file name from path `{}`",
-                                input_path.display()
+                                disk_path.display()
                             )
                         })?
                         .to_str()
                         .ok_or_else(|| {
                             miette!(
                                 "file name `{}` is not a valid UTF-8 string",
-                                input_path.display()
+                                disk_path.display()
                             )
                         })?,
                 )

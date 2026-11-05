@@ -13,14 +13,14 @@ use crate::{
         Diagnostic, ParserOpts, ParsingError, ParsingWarnings, SourceInfo,
         schema::{EnumDefinition, RawDocument},
     },
-    vfs::{Vfs, VfsPathBuf, megabytes},
+    vfs::{Vfs, VfsPath, VfsPathBuf, megabytes},
 };
 
 pub mod enum_parser;
 pub mod json_parser;
 pub mod type_parser;
 
-const MAX_FILE_SIZE: usize = megabytes(512);
+pub const MAX_FILE_SIZE: usize = megabytes(512);
 
 /// Used when including other files.
 const IMPORT_NODE_NAME: &str = "import";
@@ -360,23 +360,20 @@ impl KdlNodeUtilsExt for KdlNode {
 
 #[derive(Debug, Clone)]
 pub struct UnparsedKdl<'a> {
-    content: Cow<'a, str>,
-    path: Cow<'a, Path>,
+    path: Cow<'a, VfsPath>,
 }
 
 impl<'a> UnparsedKdl<'a> {
     #[must_use]
-    pub const fn new(content: &'a str, path: &'a Path) -> Self {
+    pub const fn new(path: &'a VfsPath) -> Self {
         Self {
-            content: Cow::Borrowed(content),
             path: Cow::Borrowed(path),
         }
     }
 
     #[must_use]
-    pub const fn new_owned(content: String, path: PathBuf) -> Self {
+    pub const fn new_owned(path: VfsPathBuf) -> Self {
         Self {
-            content: Cow::Owned(content),
             path: Cow::Owned(path),
         }
     }
@@ -470,7 +467,7 @@ fn extract_unvisited_filepaths<'a, V, N>(
     current_directory: impl AsRef<Path>,
     warnings: &mut Vec<Diagnostic>,
     vfs: &V,
-) -> Result<Vec<(PathBuf, VfsPathBuf)>, ParsingError>
+) -> Result<Vec<VfsPathBuf>, ParsingError>
 where
     V: Vfs,
     N: IntoIterator<Item = &'a KdlNode>,
@@ -496,14 +493,14 @@ where
                     let path = current_directory.as_ref().join(PathBuf::from(path));
                     let normalized = vfs.normalize_path(&path)?;
 
-                    Ok((path, normalized))
+                    Ok(normalized)
                 });
 
             match unexplored_paths {
-                Ok((cyclic_path, canonical_path))
+                Ok(canonical_path)
                     if visited_documents.contains(&canonical_path) =>
                 {
-                    let cyclic_path = cyclic_path.to_string_lossy();
+                    let cyclic_path = canonical_path.display();
                     let source_path = callee_source_info.name.clone();
 
                     warnings.push(Diagnostic {
@@ -546,19 +543,19 @@ fn parse_single_document<V: Vfs>(
     opts: &ParserOpts<V>,
 ) -> Result<ParseSingleDocumentResult, ParsingError> {
     let vfs = &opts.vfs;
-    let kdl_document = KdlDocument::parse_v2(&document.content)?;
 
-    let source_info = Arc::new(SourceInfo::new(
-        document.path.to_string_lossy(),
-        &document.content,
-    ));
+    let content = vfs.read_file_to_string(&document.path, MAX_FILE_SIZE)?;
+
+    let kdl_document = KdlDocument::parse_v2(&content)?;
+
+    let source_info = Arc::new(SourceInfo::new(document.path.to_string_lossy(), &content));
 
     let mut erroring_diagnostics = vec![];
 
     let mut non_erroring_diagnostics = vec![];
 
     let mut raw_document = RawDocument {
-        filepath: Some(document.path.clone().into()),
+        filepath: Some(document.path.clone().into_owned()),
         json_definitions: vec![],
         http_definitions: vec![],
         enum_definitions: vec![],
@@ -589,25 +586,19 @@ fn parse_single_document<V: Vfs>(
     let current_directory = document
         .path
         .parent()
-        .map_or_else(|| PathBuf::from(""), ToOwned::to_owned);
+        .map_or_else(VfsPathBuf::new_empty, ToOwned::to_owned);
 
     let unvisited_includes = extract_unvisited_filepaths(
         children,
         &source_info,
         previously_visited_documents,
-        &current_directory,
+        &*current_directory,
         &mut non_erroring_diagnostics,
         vfs,
     )?;
 
-    for (path, canonical_path) in unvisited_includes {
-        let other_document_content = opts
-            .vfs
-            .read_file_to_string(&vfs.normalize_path(&path)?, MAX_FILE_SIZE)?;
-        let other_document = UnparsedKdl {
-            content: Cow::Owned(other_document_content),
-            path: Cow::Owned(path),
-        };
+    for canonical_path in unvisited_includes {
+        let other_document = UnparsedKdl::new_owned(canonical_path.clone());
 
         // Prevent double-inclusion from parsing twice. That is, this:
         //
@@ -666,12 +657,13 @@ pub fn raw_parse_kdl<V: Vfs>(
     kdl_documents: &[UnparsedKdl<'_>],
     opts: &ParserOpts<V>,
 ) -> Result<(RawDocument, ParsingWarnings), ParsingError> {
-    let vfs = &opts.vfs;
     let mut documents_iter = kdl_documents.iter();
 
     if let Some(document) = documents_iter.next() {
-        let mut visited_paths = HashSet::new();
-        visited_paths.insert(vfs.normalize_path(&document.path)?);
+        let mut visited_paths = HashSet::<VfsPathBuf>::new();
+
+        let owned_path = document.path.clone().into_owned();
+        visited_paths.insert(owned_path);
 
         let ParseSingleDocumentResult {
             mut document,
@@ -679,8 +671,9 @@ pub fn raw_parse_kdl<V: Vfs>(
         } = parse_single_document(document, &mut visited_paths, opts)?;
 
         for other_unparsed_document in documents_iter {
-            let vfs_path = vfs.normalize_path(&other_unparsed_document.path)?;
-            if visited_paths.insert(vfs_path) {
+            let other_document_path = other_unparsed_document.path.clone().into_owned();
+
+            if visited_paths.insert(other_document_path) {
                 // The file was not visited, so we add it.
 
                 let ParseSingleDocumentResult {

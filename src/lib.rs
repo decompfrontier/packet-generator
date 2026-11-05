@@ -26,6 +26,7 @@ use crate::{
 /// ```rust
 /// # use std::path::PathBuf;
 /// use packet_generator::kdl_parser::{ParserOpts, UnparsedKdl};
+/// use packet_generator::vfs::Vfs;
 ///
 /// # fn main() {
 /// let doc = r#"
@@ -38,12 +39,13 @@ use crate::{
 ///     }
 /// "#;
 ///
-/// let path = PathBuf::from("foo.kdl");
-///
-/// let unparsed_kdl = UnparsedKdl::new(&doc, &path);
-///
 /// let filemap = packet_generator::vfs::InMemoryFS::new();
 /// let opts = ParserOpts::new(filemap);
+///
+/// let path = PathBuf::from("foo.kdl");
+/// let vfs_path = opts.vfs().normalize_path(path).expect("Path is ok");
+///
+/// let unparsed_kdl = UnparsedKdl::new(&vfs_path);
 ///
 /// match packet_generator::parse_kdl(&[unparsed_kdl], &opts) {
 ///     Ok((registry, _warnings)) => {

@@ -9,7 +9,7 @@ use packet_generator::{
         ParserOpts, ParsingError, UnparsedKdl,
         schema::{JsonDefinition, RawDocument},
     },
-    vfs::DefaultFS,
+    vfs::{DefaultFS, Vfs},
 };
 use ropey::Rope;
 use tower_lsp::{Client, LanguageServer, LspService, Server, async_trait, jsonrpc, lsp_types::*};
@@ -248,10 +248,12 @@ impl LanguageServer for Backend {
 
         let path = params.text_document.uri.path();
 
-        let content = file.to_string();
-        let path = PathBuf::from(path);
-
-        let unparsed_kdl = UnparsedKdl::new_owned(content, path);
+        let path = self
+            .parser_opts
+            .vfs()
+            .normalize_path(path)
+            .map_err(|e| jsonrpc::Error::invalid_params(format!("{e}")))?;
+        let unparsed_kdl = UnparsedKdl::new_owned(path);
 
         let res = packet_generator::kdl_parser::raw_parse_kdl(&[unparsed_kdl], &self.parser_opts);
 
