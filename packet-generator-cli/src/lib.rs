@@ -10,9 +10,9 @@ use packet_generator::{
 /// # Errors
 ///
 /// Errors if we cannot read the files from the filesystem.
-pub fn read_all_kdls_from_directory(
-    input: &VfsPath,
-    parser_opts: &ParserOpts,
+pub fn read_all_kdls_from_directory<V: Vfs>(
+    input: &VfsPath<V>,
+    parser_opts: &ParserOpts<V>,
 ) -> Result<(RawDocument, ParsingWarnings), miette::Report> {
     let files_to_read = glob::glob(&format!("{}/**/*.kdl", input.display()))
         .into_diagnostic()
@@ -53,7 +53,7 @@ mod tests {
     fn read_directory_works() -> Result<(), miette::Report> {
         let parser_opts = {
             let cwd = current_dir().map_err(|e| miette::miette!(e))?;
-            let vfs = DefaultFS::new(cwd);
+            let vfs = DefaultFS::new(cwd).into_diagnostic()?;
             ParserOpts::new(vfs)
         };
 

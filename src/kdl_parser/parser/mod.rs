@@ -359,20 +359,20 @@ impl KdlNodeUtilsExt for KdlNode {
 }
 
 #[derive(Debug, Clone)]
-pub struct UnparsedKdl<'a> {
-    path: Cow<'a, VfsPath>,
+pub struct UnparsedKdl<'a, V> {
+    path: Cow<'a, VfsPath<V>>,
 }
 
-impl<'a> UnparsedKdl<'a> {
+impl<'a, V> UnparsedKdl<'a, V> {
     #[must_use]
-    pub const fn new(path: &'a VfsPath) -> Self {
+    pub const fn new(path: &'a VfsPath<V>) -> Self {
         Self {
             path: Cow::Borrowed(path),
         }
     }
 
     #[must_use]
-    pub const fn new_owned(path: VfsPathBuf) -> Self {
+    pub const fn new_owned(path: VfsPathBuf<V>) -> Self {
         Self {
             path: Cow::Owned(path),
         }
@@ -460,17 +460,18 @@ fn parse_all_definitions(
     Ok(all_diagnostics)
 }
 
-fn extract_unvisited_filepaths<'a, V, N>(
+fn extract_unvisited_filepaths<'a, V, P, N>(
     nodes: N,
     callee_source_info: &'a Arc<SourceInfo>,
-    visited_documents: &HashSet<VfsPathBuf>,
-    current_directory: impl AsRef<Path>,
+    visited_documents: &HashSet<VfsPathBuf<V>>,
+    current_directory: Option<&P>,
     warnings: &mut Vec<Diagnostic>,
     vfs: &V,
-) -> Result<Vec<VfsPathBuf>, ParsingError>
+) -> Result<Vec<VfsPathBuf<V>>, ParsingError>
 where
     V: Vfs,
     N: IntoIterator<Item = &'a KdlNode>,
+    P: AsRef<Path> + ?Sized,
 {
     nodes
         .into_iter()
@@ -490,7 +491,10 @@ where
                     },
                 )
                 .and_then(|path| {
-                    let path = current_directory.as_ref().join(PathBuf::from(path));
+                    let path = match current_directory {
+                        Some(x) => x.as_ref().join(PathBuf::from(path)),
+                        None => PathBuf::from(path)
+                    };
                     let normalized = vfs.normalize_path(&path)?;
 
                     Ok(normalized)
@@ -538,8 +542,8 @@ struct ParseSingleDocumentResult {
 }
 
 fn parse_single_document<V: Vfs>(
-    document: &UnparsedKdl<'_>,
-    previously_visited_documents: &mut HashSet<VfsPathBuf>,
+    document: &UnparsedKdl<'_, V>,
+    previously_visited_documents: &mut HashSet<VfsPathBuf<V>>,
     opts: &ParserOpts<V>,
 ) -> Result<ParseSingleDocumentResult, ParsingError> {
     let vfs = &opts.vfs;
@@ -554,8 +558,10 @@ fn parse_single_document<V: Vfs>(
 
     let mut non_erroring_diagnostics = vec![];
 
+    let filepath = document.path.clone().into_owned();
+
     let mut raw_document = RawDocument {
-        filepath: Some(document.path.clone().into_owned()),
+        filepath: Some(filepath.into()),
         json_definitions: vec![],
         http_definitions: vec![],
         enum_definitions: vec![],
@@ -583,16 +589,13 @@ fn parse_single_document<V: Vfs>(
         });
     }
 
-    let current_directory = document
-        .path
-        .parent()
-        .map_or_else(VfsPathBuf::new_empty, ToOwned::to_owned);
+    let current_directory = document.path.parent();
 
     let unvisited_includes = extract_unvisited_filepaths(
         children,
         &source_info,
         previously_visited_documents,
-        &*current_directory,
+        current_directory,
         &mut non_erroring_diagnostics,
         vfs,
     )?;
@@ -654,13 +657,13 @@ fn parse_single_document<V: Vfs>(
 /// Returns `Err` with [`ParsingError`] if there were any errors when parsing
 /// the file.
 pub fn raw_parse_kdl<V: Vfs>(
-    kdl_documents: &[UnparsedKdl<'_>],
+    kdl_documents: &[UnparsedKdl<'_, V>],
     opts: &ParserOpts<V>,
 ) -> Result<(RawDocument, ParsingWarnings), ParsingError> {
     let mut documents_iter = kdl_documents.iter();
 
     if let Some(document) = documents_iter.next() {
-        let mut visited_paths = HashSet::<VfsPathBuf>::new();
+        let mut visited_paths = HashSet::<VfsPathBuf<V>>::new();
 
         let owned_path = document.path.clone().into_owned();
         visited_paths.insert(owned_path);

@@ -26,13 +26,13 @@ fn main() -> Result<(), miette::Report> {
 
     let parser_root = args.parser_root;
 
+    let parser_opts = {
+        let vfs = DefaultFS::new(&parser_root).into_diagnostic()?;
+        ParserOpts::new(vfs)
+    };
+
     match args.command {
         cli::Command::DumpRepresentation { input } => {
-            let parser_opts = {
-                let vfs = DefaultFS::new(parser_root);
-                ParserOpts::new(vfs)
-            };
-
             let path = parser_opts.vfs().normalize_path(input).into_diagnostic()?;
             let unparsed_document = UnparsedKdl::new_owned(path);
 
@@ -59,8 +59,6 @@ fn main() -> Result<(), miette::Report> {
                 Some(v) => v,
                 None => current_dir().map_err(|e| miette::miette!(e))?,
             };
-
-            let parser_opts = { ParserOpts::new(DefaultFS::new(parser_root)) };
 
             let vfs = parser_opts.vfs();
 

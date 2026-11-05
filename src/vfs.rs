@@ -5,6 +5,8 @@ use std::{
     borrow::{Borrow, Cow},
     collections::HashMap,
     fmt::Display,
+    hash::Hash,
+    marker::PhantomData,
     ops::Deref,
     path::{Path, PathBuf},
 };
@@ -27,17 +29,45 @@ pub const fn gigabytes(n: usize) -> usize {
 /// A valid reference to a path for the VFS.
 ///
 /// This type should only be constructed by a [`Vfs::normalize_path`].
-#[derive(Debug, PartialEq, PartialOrd, Eq, Hash)]
+#[derive(Debug)]
 #[repr(transparent)]
-pub struct VfsPath {
+pub struct VfsPath<V> {
+    _vfs: PhantomData<fn() -> V>,
     inner: Path,
 }
 
-impl VfsPath {
+impl<V> PartialEq for VfsPath<V> {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner == other.inner && self._vfs == other._vfs
+    }
+}
+
+impl<V> Eq for VfsPath<V> {}
+
+impl<V> PartialOrd for VfsPath<V> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<V> Hash for VfsPath<V> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.inner.hash(state);
+        self._vfs.hash(state);
+    }
+}
+
+impl<V> Ord for VfsPath<V> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.inner.cmp(&other.inner)
+    }
+}
+
+impl<V> VfsPath<V> {
     /// # Safety
     ///
     /// The path must be valid for the VFS.
-    pub unsafe fn new_unchecked<P: AsRef<Path> + ?Sized>(p: &P) -> &Self {
+    unsafe fn new_unchecked<P: AsRef<Path> + ?Sized>(p: &P) -> &Self {
         // SAFETY:
         //  - `VfsPath` is repr(transparent).
         //  - `p` is a valid path by virtue of having the reference.
@@ -63,19 +93,20 @@ impl VfsPath {
     }
 }
 
-impl AsRef<Path> for VfsPath {
+impl<V> AsRef<Path> for VfsPath<V> {
     fn as_ref(&self) -> &Path {
         &self.inner
     }
 }
 
-impl ToOwned for VfsPath {
-    type Owned = VfsPathBuf;
+impl<V> ToOwned for VfsPath<V> {
+    type Owned = VfsPathBuf<V>;
 
     #[inline]
     fn to_owned(&self) -> Self::Owned {
         VfsPathBuf {
             inner: self.inner.to_owned(),
+            _vfs: PhantomData,
         }
     }
 
@@ -88,29 +119,70 @@ impl ToOwned for VfsPath {
 /// A valid owned path for the VFS.
 ///
 /// This type should only be constructed by a [`Vfs::normalize_path`].
-#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Hash)]
+#[derive(Debug)]
 #[repr(transparent)]
-pub struct VfsPathBuf {
+pub struct VfsPathBuf<V> {
     inner: PathBuf,
+    _vfs: PhantomData<fn() -> V>,
 }
 
-impl VfsPathBuf {
+impl<V> Clone for VfsPathBuf<V> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            _vfs: self._vfs,
+        }
+    }
+}
+
+impl<V> PartialEq for VfsPathBuf<V> {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner == other.inner && self._vfs == other._vfs
+    }
+}
+
+impl<V> Eq for VfsPathBuf<V> {}
+
+impl<V> PartialOrd for VfsPathBuf<V> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<V> Hash for VfsPathBuf<V> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.inner.hash(state);
+        self._vfs.hash(state);
+    }
+}
+
+impl<V> Ord for VfsPathBuf<V> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.inner.cmp(&other.inner)
+    }
+}
+
+impl<V> VfsPathBuf<V> {
     /// # Safety
     ///
     /// The path must be valid ([`Vfs::normalize_path`]) for the VFS.
     pub unsafe fn new_unchecked(path: impl Into<PathBuf>) -> Self {
-        Self { inner: path.into() }
+        Self {
+            inner: path.into(),
+            _vfs: PhantomData,
+        }
     }
 
     #[must_use]
     pub fn new_empty() -> Self {
         Self {
             inner: PathBuf::from(""),
+            _vfs: PhantomData,
         }
     }
 
     #[must_use]
-    pub fn parent(&self) -> Option<&VfsPath> {
+    pub fn parent(&self) -> Option<&VfsPath<V>> {
         self.inner
             .parent()
             // SAFETY: Getting the parent is safe.
@@ -123,8 +195,14 @@ impl VfsPathBuf {
     }
 }
 
-impl Deref for VfsPathBuf {
-    type Target = VfsPath;
+impl<V> From<VfsPathBuf<V>> for PathBuf {
+    fn from(value: VfsPathBuf<V>) -> Self {
+        value.inner
+    }
+}
+
+impl<V> Deref for VfsPathBuf<V> {
+    type Target = VfsPath<V>;
 
     #[inline]
     fn deref(&self) -> &Self::Target {
@@ -133,8 +211,8 @@ impl Deref for VfsPathBuf {
     }
 }
 
-impl Borrow<VfsPath> for VfsPathBuf {
-    fn borrow(&self) -> &VfsPath {
+impl<V> Borrow<VfsPath<V>> for VfsPathBuf<V> {
+    fn borrow(&self) -> &VfsPath<V> {
         self
     }
 }
@@ -164,26 +242,61 @@ pub trait Vfs {
     /// # Errors
     ///
     /// May return `Err` when normalizing the path.
-    fn normalize_path(&self, path: impl AsRef<Path>) -> Result<VfsPathBuf, std::io::Error>;
+    fn normalize_path(&self, path: impl AsRef<Path>) -> Result<VfsPathBuf<Self>, std::io::Error>
+    where
+        Self: Sized;
 
     /// # Errors
     ///
     /// May return `Err` when reading the file at `path`.
     fn read_file_to_string(
         &self,
-        path: &VfsPath,
+        path: &VfsPath<Self>,
         max_length: usize,
-    ) -> Result<String, std::io::Error>;
+    ) -> Result<String, std::io::Error>
+    where
+        Self: Sized;
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DefaultFS {
     root: PathBuf,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DefaultFSTag;
+
 impl DefaultFS {
-    #[must_use]
-    pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+    /// Constructs a new VFS that reads from the filesystem.
+    ///
+    /// # Errors
+    ///
+    /// Returns error if the root path is malformed and would allow a sandbox
+    /// escape.
+    pub fn new(root: impl AsRef<Path>) -> Result<Self, std::io::Error> {
+        let root = root.as_ref();
+
+        if root == "" {
+            return Err(std::io::Error::other("root path is empty"));
+        }
+
+        let root = root.canonicalize()?;
+
+        // MSRV too low for root.is_empty()
+        if root.components().count() < 2 {
+            return Err(std::io::Error::other(
+                "root path cannot be filesystem root.",
+            ));
+        }
+
+        if !root.is_dir() {
+            return Err(std::io::Error::other(format!(
+                "root path \"{}\" is not a directory",
+                root.display()
+            )));
+        }
+
+        Ok(Self { root })
     }
 }
 
@@ -224,7 +337,7 @@ impl VfsSanitize for DefaultFS {
 }
 
 impl Vfs for DefaultFS {
-    fn normalize_path(&self, path: impl AsRef<Path>) -> Result<VfsPathBuf, std::io::Error> {
+    fn normalize_path(&self, path: impl AsRef<Path>) -> Result<VfsPathBuf<Self>, std::io::Error> {
         let new_path = self.sanitize(path)?;
 
         // SAFETY: Called `sanitize` before.
@@ -233,7 +346,7 @@ impl Vfs for DefaultFS {
 
     fn read_file_to_string(
         &self,
-        path: &VfsPath,
+        path: &VfsPath<Self>,
         max_length: usize,
     ) -> Result<String, std::io::Error> {
         let metadata = path.inner.metadata()?;
@@ -263,8 +376,11 @@ impl Vfs for DefaultFS {
 
 #[derive(Debug, Clone, Default)]
 pub struct InMemoryFS {
-    files: HashMap<VfsPathBuf, String>,
+    files: HashMap<VfsPathBuf<Self>, String>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct InMemoryFSTag;
 
 impl InMemoryFS {
     #[must_use]
@@ -279,7 +395,7 @@ impl InMemoryFS {
     /// # Errors
     ///
     /// Returns `Err` if path normalization failed.
-    pub fn add_file(&mut self, path: &VfsPath, content: &str) -> Result<(), std::io::Error> {
+    pub fn add_file(&mut self, path: &VfsPath<Self>, content: &str) -> Result<(), std::io::Error> {
         self.files.insert(path.to_owned(), content.into());
 
         Ok(())
@@ -293,7 +409,7 @@ impl VfsSanitize for InMemoryFS {
 }
 
 impl Vfs for InMemoryFS {
-    fn normalize_path(&self, path: impl AsRef<Path>) -> Result<VfsPathBuf, std::io::Error> {
+    fn normalize_path(&self, path: impl AsRef<Path>) -> Result<VfsPathBuf<Self>, std::io::Error> {
         let path = self.sanitize(path)?;
 
         // SAFETY: Called `sanitize` before.
@@ -302,7 +418,7 @@ impl Vfs for InMemoryFS {
 
     fn read_file_to_string(
         &self,
-        path: &VfsPath,
+        path: &VfsPath<Self>,
         _max_length: usize,
     ) -> Result<String, std::io::Error> {
         self.files.get(path).map(ToOwned::to_owned).ok_or_else(|| {
@@ -323,11 +439,14 @@ mod tests {
 
     use super::*;
 
+    #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
+    struct TestProvenance;
+
     #[test]
     fn vfspath_is_a_path() {
         let path = Path::new("test.kdl");
         // SAFETY: It's a test.
-        let path2 = unsafe { VfsPath::new_unchecked(&path) };
+        let path2 = unsafe { VfsPath::<TestProvenance>::new_unchecked(&path) };
 
         assert_eq!(&path2.inner, path);
         assert_eq!(path2.inner.as_os_str(), path.as_os_str());
@@ -337,8 +456,9 @@ mod tests {
     #[test]
     fn vfspathbuf_is_a_pathbuf() {
         let path = PathBuf::from("test.kdl");
-        let path2 = VfsPathBuf {
+        let path2: VfsPathBuf<TestProvenance> = VfsPathBuf {
             inner: path.clone(),
+            _vfs: PhantomData,
         };
 
         assert_eq!(path2.inner.to_string_lossy(), path.to_string_lossy());
@@ -348,8 +468,9 @@ mod tests {
     fn vfspath_can_clone_into_vfspathbuf() {
         // SAFETY: It's a test.
         let vfs_path = unsafe { VfsPath::new_unchecked("a") };
-        let mut path = VfsPathBuf {
+        let mut path: VfsPathBuf<TestProvenance> = VfsPathBuf {
             inner: PathBuf::new(),
+            _vfs: PhantomData,
         };
         vfs_path.clone_into(&mut path);
 
@@ -360,7 +481,7 @@ mod tests {
     #[test]
     fn vfspathbuf_to_string_lossy_works() {
         // SAFETY: It's a test.
-        let path_a = unsafe { VfsPath::new_unchecked("a") }.to_owned();
+        let path_a = unsafe { VfsPath::<TestProvenance>::new_unchecked("a") }.to_owned();
         assert_eq!(path_a.to_string_lossy(), Cow::Borrowed("a"));
 
         #[cfg(not(windows))]
@@ -382,7 +503,7 @@ mod tests {
         let os_str = &os_string;
 
         // SAFETY: It's a test.
-        let path_b = unsafe { VfsPath::new_unchecked(os_str) }.to_owned();
+        let path_b = unsafe { VfsPath::<TestProvenance>::new_unchecked(os_str) }.to_owned();
 
         let expected: Cow<'_, str> = Cow::Owned(String::from("ab�"));
         assert_eq!(path_b.to_string_lossy(), expected);
@@ -391,7 +512,7 @@ mod tests {
     #[test]
     fn vfspathbuf_derefs_from_box() {
         // SAFETY: It's a test.
-        let path = unsafe { VfsPath::new_unchecked("a") }.to_owned();
+        let path = unsafe { VfsPath::<TestProvenance>::new_unchecked("a") }.to_owned();
         let boxed_path = Box::new(path.clone());
         assert_eq!(path, *boxed_path);
         assert_eq!(&path.inner, "a");

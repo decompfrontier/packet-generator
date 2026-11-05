@@ -9,7 +9,6 @@ use crate::kdl_parser::{
     schema::{JsonDefinition, JsonField, NumberEncoding},
 };
 
-const DEFAULT_ENCODING_PROPERTY: &str = "default-encoding";
 const TYPE_PROPERTY: &str = "type";
 
 const HASH_CHILD: &str = "hash";
@@ -34,36 +33,6 @@ pub fn parse_data_definition(
             wrong_type_help: Some("give it a name as a string".into()),
         },
     )?;
-
-    let maybe_default_encoding = definition
-        .get(DEFAULT_ENCODING_PROPERTY)
-        .map(|prop| {
-            prop.as_string().ok_or_else(|| {
-                ParsingError::from(Diagnostic {
-                    message: format!("property `{DEFAULT_ENCODING_PROPERTY}` in JSON definition `{name}` is not a string"),
-                    severity: Severity::Error,
-                    source_info: Arc::clone(source_code),
-                    span: definition.span(),
-                    help: Some("provide one of `str` or `int`".to_owned()),
-                    label: None,
-                    related: vec![],
-                })
-            })
-        })
-        .transpose()?
-        .map(NumberEncoding::from_str)
-        .transpose()
-        .map_err(|e| {
-            ParsingError::from(Diagnostic {
-                message: e,
-                severity: Severity::Warning,
-                source_info: Arc::clone(source_code),
-                span: definition.span(),
-                help: None,
-                label: None,
-                related: vec![],
-            })
-        })?;
 
     let data_children = definition.children().ok_or_else(|| {
         ParsingError::from(Diagnostic {
@@ -120,15 +89,7 @@ pub fn parse_data_definition(
         .iter()
         .filter(|&node| node.name().value() == FIELD_DEFINITION)
         .enumerate()
-        .map(|(index, node)| {
-            parse_field(
-                node,
-                Arc::clone(source_code),
-                name,
-                maybe_default_encoding,
-                index,
-            )
-        })
+        .map(|(index, node)| parse_field(node, Arc::clone(source_code), name, index))
         .collect::<Result<Vec<JsonField>, ParsingError>>()?;
 
     Ok(JsonDefinition {
@@ -146,7 +107,6 @@ fn parse_field(
     node: &KdlNode,
     source_code: Arc<SourceInfo>,
     data_name: &str,
-    maybe_default_encoding: Option<NumberEncoding>,
     index: usize,
 ) -> Result<JsonField, ParsingError> {
     let field_node = node.extract_argument_string(
@@ -174,8 +134,7 @@ fn parse_field(
                 label: None,
                 related: vec![],
             })
-        })?
-        .or(maybe_default_encoding);
+        })?;
 
     let datatype = {
         let datatype_entry =

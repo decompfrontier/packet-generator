@@ -25,7 +25,7 @@ const PROJECT_DIR: &str = env!("CARGO_MANIFEST_DIR");
 fn setup_e2e_registry(main_file: PathBuf) -> (DefinitionRegistry, ParsingWarnings) {
     let parser_opts = {
         let cwd = current_dir().expect("Can read CWD");
-        let vfs = DefaultFS::new(cwd);
+        let vfs = DefaultFS::new(cwd).expect("The root is wellformed");
         ParserOpts::new(vfs)
     };
     let path = PathBuf::from(PROJECT_DIR).join(main_file);

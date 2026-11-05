@@ -9,12 +9,12 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use packet_generator::{
     intermediate::DefinitionRegistry,
     kdl_parser::{ParserOpts, ParsingError, ParsingWarnings, UnparsedKdl},
-    vfs::{InMemoryFS, Vfs, VfsPath},
+    vfs::{InMemoryFS, Vfs},
 };
 use std::path::PathBuf;
 
 fn parse_files(
-    unparsed_kdls: &[UnparsedKdl<'_>],
+    unparsed_kdls: &[UnparsedKdl<'_, InMemoryFS>],
     parser_opts: &ParserOpts<InMemoryFS>,
 ) -> Result<(DefinitionRegistry, ParsingWarnings), ParsingError> {
     let res = packet_generator::parse_kdl(unparsed_kdls, parser_opts);
@@ -37,9 +37,10 @@ fn add_all_paths(prefix: &str, directory: &str, fs: &mut InMemoryFS) {
         let content = std::fs::read_to_string(&path).expect("FS works");
 
         let vfs_path = path.strip_prefix(prefix).expect("can remove assets prefix");
+        let vfs_path = fs.normalize_path(vfs_path).expect("we control files");
 
         // SAFETY: It's a benchmark.
-        let _file = fs.add_file(unsafe { VfsPath::new_unchecked(vfs_path) }, &content);
+        let _file = fs.add_file(&vfs_path, &content);
     }
 }
 
@@ -63,8 +64,10 @@ fn build_gamefrontier_input() -> (&'static str, PathBuf, ParserOpts<InMemoryFS>)
     add_all_paths("assets", "mst", &mut fs);
     add_all_paths("assets", "net", &mut fs);
 
+    let vfs_path = fs.normalize_path("all.kdl").expect("we control files");
+
     // SAFETY: It's a benchmark.
-    let _file = fs.add_file(unsafe { VfsPath::new_unchecked("all.kdl") }, main_content);
+    let _file = fs.add_file(&vfs_path, main_content);
 
     let opts = ParserOpts::new(fs);
 

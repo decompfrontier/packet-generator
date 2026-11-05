@@ -63,7 +63,7 @@ use crate::{
 /// and its includes.
 /// See [`ParsingError`].
 pub fn parse_kdl<V: Vfs>(
-    documents: &[UnparsedKdl],
+    documents: &[UnparsedKdl<'_, V>],
     opts: &ParserOpts<V>,
 ) -> Result<(intermediate::DefinitionRegistry, ParsingWarnings), ParsingError> {
     let (raw_document, warnings) = kdl_parser::raw_parse_kdl(documents, opts)?;

@@ -1,7 +1,7 @@
 // This implementation is based on the official one from `kdl-org/kdl-rs`, which
 // in turn is based on the tower-lsp-boilerplate.
 
-use std::{env::current_dir, error::Error, path::PathBuf};
+use std::{env::current_dir, error::Error};
 
 use dashmap::DashMap;
 use packet_generator::{
@@ -372,7 +372,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let parser_opts = {
         let cwd = current_dir()?;
-        let vfs = DefaultFS::new(cwd);
+        let vfs = DefaultFS::new(cwd)?;
         ParserOpts::new(vfs)
     };
 

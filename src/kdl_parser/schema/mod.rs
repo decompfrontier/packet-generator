@@ -1,19 +1,18 @@
 //! Schema of the KDL files.
 
-use std::{collections::BTreeSet, fmt::Display, num::NonZeroUsize, str::FromStr, sync::Arc};
+use std::{
+    collections::BTreeSet, fmt::Display, num::NonZeroUsize, path::PathBuf, str::FromStr, sync::Arc,
+};
 
 mod validator;
 
 use miette::SourceSpan;
 
-use crate::{
-    kdl_parser::{Diagnostic, Document, SourceInfo},
-    vfs::VfsPathBuf,
-};
+use crate::kdl_parser::{Diagnostic, Document, SourceInfo};
 
 #[derive(Debug)]
 pub struct RawDocument {
-    pub filepath: Option<VfsPathBuf>,
+    pub filepath: Option<PathBuf>,
 
     pub json_definitions: Vec<JsonDefinition>,
 
