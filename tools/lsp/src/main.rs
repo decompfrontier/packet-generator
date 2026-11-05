@@ -1,12 +1,15 @@
 // This implementation is based on the official one from `kdl-org/kdl-rs`, which
 // in turn is based on the tower-lsp-boilerplate.
 
-use std::path::PathBuf;
+use std::{env::current_dir, error::Error, path::PathBuf};
 
 use dashmap::DashMap;
-use packet_generator::kdl_parser::{
-    ParserOpts, ParsingError, UnparsedKdl,
-    schema::{JsonDefinition, RawDocument},
+use packet_generator::{
+    kdl_parser::{
+        ParserOpts, ParsingError, UnparsedKdl,
+        schema::{JsonDefinition, RawDocument},
+    },
+    vfs::DefaultFS,
 };
 use ropey::Rope;
 use tower_lsp::{Client, LanguageServer, LspService, Server, async_trait, jsonrpc, lsp_types::*};
@@ -44,6 +47,7 @@ struct Backend {
     client: Client,
     files: DashMap<String, Rope>,
     semantic_map: DashMap<String, RawDocument>,
+    parser_opts: ParserOpts,
 }
 
 impl Backend {
@@ -249,8 +253,7 @@ impl LanguageServer for Backend {
 
         let unparsed_kdl = UnparsedKdl::new_owned(content, path);
 
-        let res =
-            packet_generator::kdl_parser::raw_parse_kdl(&[unparsed_kdl], &ParserOpts::default());
+        let res = packet_generator::kdl_parser::raw_parse_kdl(&[unparsed_kdl], &self.parser_opts);
 
         match res {
             Ok((document, warnings)) => {
@@ -361,15 +364,24 @@ impl LanguageServer for Backend {
 }
 
 #[tokio::main]
-async fn main() {
+async fn main() -> Result<(), Box<dyn Error>> {
     let stdin = tokio::io::stdin();
     let stdout = tokio::io::stdout();
+
+    let parser_opts = {
+        let cwd = current_dir()?;
+        let vfs = DefaultFS::new(cwd);
+        ParserOpts::new(vfs)
+    };
 
     let (service, socket) = LspService::new(|client| Backend {
         client,
         files: DashMap::new(),
         semantic_map: DashMap::new(),
+        parser_opts,
     });
 
     Server::new(stdin, stdout, socket).serve(service).await;
+
+    Ok(())
 }

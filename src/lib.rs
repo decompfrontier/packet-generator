@@ -42,9 +42,8 @@ use crate::{
 ///
 /// let unparsed_kdl = UnparsedKdl::new(&doc, &path);
 ///
-/// let opts = ParserOpts::default();
-/// # let filemap = packet_generator::vfs::InMemoryFS::new();
-/// # let opts = ParserOpts::new(filemap);
+/// let filemap = packet_generator::vfs::InMemoryFS::new();
+/// let opts = ParserOpts::new(filemap);
 ///
 /// match packet_generator::parse_kdl(&[unparsed_kdl], &opts) {
 ///     Ok((registry, _warnings)) => {

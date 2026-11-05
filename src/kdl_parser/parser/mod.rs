@@ -469,6 +469,7 @@ fn extract_unvisited_filepaths<'a, V, N>(
     visited_documents: &HashSet<VfsPathBuf>,
     current_directory: impl AsRef<Path>,
     warnings: &mut Vec<Diagnostic>,
+    vfs: &V,
 ) -> Result<Vec<(PathBuf, VfsPathBuf)>, ParsingError>
 where
     V: Vfs,
@@ -493,7 +494,7 @@ where
                 )
                 .and_then(|path| {
                     let path = current_directory.as_ref().join(PathBuf::from(path));
-                    let normalized = V::normalize_path(&path)?;
+                    let normalized = vfs.normalize_path(&path)?;
 
                     Ok((path, normalized))
                 });
@@ -544,6 +545,7 @@ fn parse_single_document<V: Vfs>(
     previously_visited_documents: &mut HashSet<VfsPathBuf>,
     opts: &ParserOpts<V>,
 ) -> Result<ParseSingleDocumentResult, ParsingError> {
+    let vfs = &opts.vfs;
     let kdl_document = KdlDocument::parse_v2(&document.content)?;
 
     let source_info = Arc::new(SourceInfo::new(
@@ -589,18 +591,19 @@ fn parse_single_document<V: Vfs>(
         .parent()
         .map_or_else(|| PathBuf::from(""), ToOwned::to_owned);
 
-    let unvisited_includes = extract_unvisited_filepaths::<V, _>(
+    let unvisited_includes = extract_unvisited_filepaths(
         children,
         &source_info,
         previously_visited_documents,
         &current_directory,
         &mut non_erroring_diagnostics,
+        vfs,
     )?;
 
     for (path, canonical_path) in unvisited_includes {
         let other_document_content = opts
             .vfs
-            .read_file_to_string(&V::normalize_path(&path)?, MAX_FILE_SIZE)?;
+            .read_file_to_string(&vfs.normalize_path(&path)?, MAX_FILE_SIZE)?;
         let other_document = UnparsedKdl {
             content: Cow::Owned(other_document_content),
             path: Cow::Owned(path),
@@ -663,11 +666,12 @@ pub fn raw_parse_kdl<V: Vfs>(
     kdl_documents: &[UnparsedKdl<'_>],
     opts: &ParserOpts<V>,
 ) -> Result<(RawDocument, ParsingWarnings), ParsingError> {
+    let vfs = &opts.vfs;
     let mut documents_iter = kdl_documents.iter();
 
     if let Some(document) = documents_iter.next() {
         let mut visited_paths = HashSet::new();
-        visited_paths.insert(V::normalize_path(&document.path)?);
+        visited_paths.insert(vfs.normalize_path(&document.path)?);
 
         let ParseSingleDocumentResult {
             mut document,
@@ -675,7 +679,7 @@ pub fn raw_parse_kdl<V: Vfs>(
         } = parse_single_document(document, &mut visited_paths, opts)?;
 
         for other_unparsed_document in documents_iter {
-            let vfs_path = V::normalize_path(&other_unparsed_document.path)?;
+            let vfs_path = vfs.normalize_path(&other_unparsed_document.path)?;
             if visited_paths.insert(vfs_path) {
                 // The file was not visited, so we add it.
 

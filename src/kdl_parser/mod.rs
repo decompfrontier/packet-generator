@@ -29,17 +29,13 @@ where
     vfs: V,
 }
 
-impl Default for ParserOpts {
-    fn default() -> Self {
-        Self {
-            vfs: crate::vfs::DefaultFS,
-        }
-    }
-}
-
 impl<V: Vfs> ParserOpts<V> {
     pub const fn new(vfs: V) -> Self {
         Self { vfs }
+    }
+
+    pub const fn vfs(&self) -> &V {
+        &self.vfs
     }
 }
 

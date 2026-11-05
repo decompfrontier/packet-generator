@@ -1,6 +1,7 @@
 #![allow(clippy::expect_used, reason = "Sir, this is a test file")]
 
 use std::{
+    env::current_dir,
     fs::File,
     io::Write,
     path::{Path, PathBuf},
@@ -15,16 +16,22 @@ use packet_generator::{
     },
     intermediate::DefinitionRegistry,
     kdl_parser::{ParserOpts, ParsingWarnings, UnparsedKdl},
+    vfs::DefaultFS,
 };
 use stringcase::Caser;
 
 const PROJECT_DIR: &str = env!("CARGO_MANIFEST_DIR");
 
 fn setup_e2e_registry(main_file: PathBuf) -> (DefinitionRegistry, ParsingWarnings) {
+    let parser_opts = {
+        let cwd = current_dir().expect("Can read CWD");
+        let vfs = DefaultFS::new(cwd);
+        ParserOpts::new(vfs)
+    };
     let path = PathBuf::from(PROJECT_DIR).join(main_file);
     let document = std::fs::read_to_string(&path).expect("this is a test, we control the string");
     let unparsed_kdl = UnparsedKdl::new(&document, &path);
-    packet_generator::parse_kdl(&[unparsed_kdl], &ParserOpts::default())
+    packet_generator::parse_kdl(&[unparsed_kdl], &parser_opts)
         .map_err(miette::Report::from)
         .expect("we control the files")
 }

@@ -1,8 +1,9 @@
-use std::path::Path;
-
 use itertools::Itertools;
 use miette::{Context, IntoDiagnostic};
-use packet_generator::kdl_parser::{ParserOpts, ParsingWarnings, UnparsedKdl, schema::RawDocument};
+use packet_generator::{
+    kdl_parser::{ParserOpts, ParsingWarnings, UnparsedKdl, schema::RawDocument},
+    vfs::VfsPath,
+};
 
 /// Reads KDL in a directory for the CLI.
 ///
@@ -10,7 +11,8 @@ use packet_generator::kdl_parser::{ParserOpts, ParsingWarnings, UnparsedKdl, sch
 ///
 /// Errors if we cannot read the files from the filesystem.
 pub fn read_all_kdls_from_directory(
-    input: &Path,
+    input: &VfsPath,
+    parser_opts: &ParserOpts,
 ) -> Result<(RawDocument, ParsingWarnings), miette::Report> {
     let files_to_read = glob::glob(&format!("{}/**/*.kdl", input.display()))
         .into_diagnostic()
@@ -33,25 +35,42 @@ pub fn read_all_kdls_from_directory(
 
     Ok(packet_generator::kdl_parser::raw_parse_kdl(
         &paths,
-        &ParserOpts::default(),
+        parser_opts,
     )?)
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::panic_in_result_fn, reason = "Sir, this is a test")]
-    use packet_generator::intermediate::schema::Definition;
+    use packet_generator::{
+        intermediate::schema::Definition,
+        vfs::{DefaultFS, Vfs},
+    };
 
     use super::*;
-    use std::path::PathBuf;
+    use std::{env::current_dir, path::PathBuf};
 
     #[test]
     fn read_directory_works() -> Result<(), miette::Report> {
-        let assets_dir = PathBuf::from_iter(&[env!("CARGO_MANIFEST_DIR"), "tests", "assets"]);
+        let parser_opts = {
+            let cwd = current_dir().map_err(|e| miette::miette!(e))?;
+            let vfs = DefaultFS::new(cwd);
+            ParserOpts::new(vfs)
+        };
+
+        let vfs = parser_opts.vfs();
+
+        let assets_dir = vfs
+            .normalize_path(PathBuf::from_iter(&[
+                env!("CARGO_MANIFEST_DIR"),
+                "tests",
+                "assets",
+            ]))
+            .map_err(|e| miette::miette!(e))?;
 
         dbg!(&assets_dir);
 
-        let (document, warnings) = read_all_kdls_from_directory(&assets_dir)?;
+        let (document, warnings) = read_all_kdls_from_directory(&assets_dir, &parser_opts)?;
 
         if warnings.are_there_any() {
             warnings.print_warnings_if_any();

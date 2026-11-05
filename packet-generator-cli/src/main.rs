@@ -9,6 +9,7 @@ use std::{env::current_dir, path::PathBuf};
 use miette::{Context, IntoDiagnostic, miette};
 use packet_generator::generators::write_sources;
 use packet_generator::kdl_parser::UnparsedKdl;
+use packet_generator::vfs::{DefaultFS, Vfs};
 use packet_generator::{
     generators::{self, Generator, cpp::CxxGenerator},
     kdl_parser::ParserOpts,
@@ -23,8 +24,15 @@ mod cli;
 fn main() -> Result<(), miette::Report> {
     let args = cli::parse_args();
 
-    match args {
-        cli::CliArgs::DumpRepresentation { input } => {
+    let parser_root = args.parser_root;
+
+    match args.command {
+        cli::Command::DumpRepresentation { input } => {
+            let parser_opts = {
+                let vfs = DefaultFS::new(parser_root);
+                ParserOpts::new(vfs)
+            };
+
             let path = PathBuf::from(input);
 
             let kdl_document_content = std::fs::read_to_string(&path)
@@ -33,10 +41,8 @@ fn main() -> Result<(), miette::Report> {
 
             let unparsed_document = UnparsedKdl::new(&kdl_document_content, &path);
 
-            let (doc, warnings) = packet_generator::kdl_parser::raw_parse_kdl(
-                &[unparsed_document],
-                &ParserOpts::default(),
-            )?;
+            let (doc, warnings) =
+                packet_generator::kdl_parser::raw_parse_kdl(&[unparsed_document], &parser_opts)?;
 
             warnings.print_warnings_if_any();
 
@@ -49,7 +55,7 @@ fn main() -> Result<(), miette::Report> {
             println!("Registry: {:#?}", definitions);
         }
 
-        cli::CliArgs::Generate {
+        cli::Command::Generate {
             input,
             language,
             output_directory,
@@ -59,20 +65,22 @@ fn main() -> Result<(), miette::Report> {
                 None => current_dir().map_err(|e| miette::miette!(e))?,
             };
 
+            let parser_opts = { ParserOpts::new(DefaultFS::new(parser_root)) };
+
+            let vfs = parser_opts.vfs();
+
             let input_path = PathBuf::from(&input);
 
             let (doc, warnings) = if input_path.is_dir() {
-                read_all_kdls_from_directory(&input_path)?
+                let path = vfs.normalize_path(&input_path).into_diagnostic()?;
+                read_all_kdls_from_directory(&path, &parser_opts)?
             } else {
                 let kdl_document_content = std::fs::read_to_string(&input_path)
                     .map_err(|e| miette::miette!(e))
                     .wrap_err_with(|| format!("cannot open file: {}", input_path.display()))?;
 
                 let unparsed_document = UnparsedKdl::new(&kdl_document_content, &input_path);
-                packet_generator::kdl_parser::raw_parse_kdl(
-                    &[unparsed_document],
-                    &ParserOpts::default(),
-                )?
+                packet_generator::kdl_parser::raw_parse_kdl(&[unparsed_document], &parser_opts)?
             };
 
             warnings.print_warnings_if_any();
@@ -133,7 +141,7 @@ fn main() -> Result<(), miette::Report> {
             write_sources(&output_directory, &sources)?;
         }
 
-        cli::CliArgs::Version {} => {
+        cli::Command::Version {} => {
             let version = env!("CARGO_PKG_VERSION");
             print!("packet-generator v{version} ");
 

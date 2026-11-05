@@ -38,7 +38,8 @@ fn add_all_paths(prefix: &str, directory: &str, fs: &mut InMemoryFS) {
 
         let vfs_path = path.strip_prefix(prefix).expect("can remove assets prefix");
 
-        let _file = fs.add_file(VfsPath::new(vfs_path), &content);
+        // SAFETY: It's a benchmark.
+        let _file = fs.add_file(unsafe { VfsPath::new_unchecked(vfs_path) }, &content);
     }
 }
 
@@ -62,7 +63,8 @@ fn build_gamefrontier_input() -> (&'static str, PathBuf, ParserOpts<InMemoryFS>)
     add_all_paths("assets", "mst", &mut fs);
     add_all_paths("assets", "net", &mut fs);
 
-    let _file = fs.add_file(VfsPath::new("all.kdl"), main_content);
+    // SAFETY: It's a benchmark.
+    let _file = fs.add_file(unsafe { VfsPath::new_unchecked("all.kdl") }, main_content);
 
     let opts = ParserOpts::new(fs);
 

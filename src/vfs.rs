@@ -4,6 +4,7 @@
 use std::{
     borrow::{Borrow, Cow},
     collections::HashMap,
+    fmt::Display,
     ops::Deref,
     path::{Path, PathBuf},
 };
@@ -33,11 +34,19 @@ pub struct VfsPath {
 }
 
 impl VfsPath {
-    pub fn new<P: AsRef<Path> + ?Sized>(p: &P) -> &Self {
+    /// # Safety
+    ///
+    /// The path must be valid for the VFS.
+    pub unsafe fn new_unchecked<P: AsRef<Path> + ?Sized>(p: &P) -> &Self {
         // SAFETY:
         //  - `VfsPath` is repr(transparent).
         //  - `p` is a valid path by virtue of having the reference.
         unsafe { &*(std::ptr::from_ref::<Path>(p.as_ref()) as *const Self) }
+    }
+
+    #[must_use]
+    pub fn display(&self) -> impl Display {
+        self.inner.display()
     }
 }
 
@@ -66,14 +75,22 @@ pub struct VfsPathBuf {
     inner: PathBuf,
 }
 
-impl VfsPathBuf {}
+impl VfsPathBuf {
+    /// # Safety
+    ///
+    /// The path must be valid ([`Vfs::normalize_path`]) for the VFS.
+    pub unsafe fn new_unchecked(path: impl Into<PathBuf>) -> Self {
+        Self { inner: path.into() }
+    }
+}
 
 impl Deref for VfsPathBuf {
     type Target = VfsPath;
 
     #[inline]
     fn deref(&self) -> &Self::Target {
-        VfsPath::new(&self.inner)
+        // SAFETY: `Target` is a VfsPath.
+        unsafe { VfsPath::new_unchecked(&self.inner) }
     }
 }
 
@@ -87,32 +104,17 @@ impl Borrow<VfsPath> for VfsPathBuf {
 ///
 /// Normal users should never use this trait but always prefer
 /// [`Vfs::normalize_path`].
-pub trait VfsSanitize {
+pub(crate) trait VfsSanitize {
     /// Function that sanitizes a [`Path`] to be usable with a [`Vfs`].
     ///
     ///
     /// # Errors
     ///
     /// The error-conditions depend on the underlying implementation.
-    fn sanitize(path: &Path) -> Result<PathBuf, std::io::Error>;
+    fn sanitize(&self, path: impl AsRef<Path>) -> Result<PathBuf, std::io::Error>;
 }
 
 impl VfsPathBuf {
-    #[must_use = "Constructing a `VfsPathBuf` implies that you want to use it."]
-    /// Constructs a path usable by a [`Vfs`].
-    ///
-    /// # Errors
-    ///
-    /// The error-conditions depend on the underlying implementation of
-    /// the trait method [`VfsSanitize::sanitize`].
-    pub fn new_from_vfs<V>(path: impl AsRef<Path>) -> Result<Self, std::io::Error>
-    where
-        V: Vfs + VfsSanitize,
-    {
-        let sanitized = <V as VfsSanitize>::sanitize(path.as_ref())?;
-        Ok(Self { inner: sanitized })
-    }
-
     #[must_use]
     pub fn to_string_lossy(&self) -> Cow<'_, str> {
         self.inner.to_string_lossy()
@@ -130,7 +132,7 @@ pub trait Vfs {
     /// # Errors
     ///
     /// May return `Err` when normalizing the path.
-    fn normalize_path(path: &Path) -> Result<VfsPathBuf, std::io::Error>;
+    fn normalize_path(&self, path: impl AsRef<Path>) -> Result<VfsPathBuf, std::io::Error>;
 
     /// # Errors
     ///
@@ -142,27 +144,59 @@ pub trait Vfs {
     ) -> Result<String, std::io::Error>;
 }
 
-pub struct DefaultFS;
+pub struct DefaultFS {
+    root: PathBuf,
+}
+
+impl DefaultFS {
+    #[must_use]
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+}
 
 impl VfsSanitize for DefaultFS {
-    fn sanitize(path: &Path) -> Result<PathBuf, std::io::Error> {
-        if path.is_symlink() {
-            return Err(std::io::Error::new(
+    fn sanitize(&self, path: impl AsRef<Path>) -> Result<PathBuf, std::io::Error> {
+        let path = path.as_ref();
+
+        let symlink_err = |p: &Path| {
+            std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 format!(
                     "The given path \"{}\" is a symlink. The parser does not follow symlinks.",
-                    path.display()
+                    p.display()
                 ),
-            ));
+            )
+        };
+
+        if path.is_symlink() {
+            return Err(symlink_err(path));
         }
 
-        path.canonicalize()
+        let path = path.canonicalize()?;
+
+        if !path.starts_with(&self.root) {
+            return Err(std::io::Error::other(format!(
+                "The path \"{}\" does not start at root \"{}\".",
+                path.display(),
+                self.root.display()
+            )));
+        }
+
+        if path.is_symlink() {
+            return Err(symlink_err(&path));
+        }
+
+        Ok(path)
     }
 }
 
 impl Vfs for DefaultFS {
-    fn normalize_path(path: &Path) -> Result<VfsPathBuf, std::io::Error> {
-        VfsPathBuf::new_from_vfs::<Self>(path)
+    fn normalize_path(&self, path: impl AsRef<Path>) -> Result<VfsPathBuf, std::io::Error> {
+        let new_path = self.sanitize(path)?;
+
+        // SAFETY: Called `sanitize` before.
+        unsafe { Ok(VfsPathBuf::new_unchecked(new_path)) }
     }
 
     fn read_file_to_string(
@@ -221,20 +255,17 @@ impl InMemoryFS {
 }
 
 impl VfsSanitize for InMemoryFS {
-    fn sanitize(path: &Path) -> Result<PathBuf, std::io::Error> {
+    fn sanitize(&self, path: impl AsRef<Path>) -> Result<PathBuf, std::io::Error> {
         Ok(clean_path::clean(path))
     }
 }
 
 impl Vfs for InMemoryFS {
-    fn normalize_path(path: &Path) -> Result<VfsPathBuf, std::io::Error> {
-        match path.to_str() {
-            Some(s) => Ok(VfsPathBuf::new_from_vfs::<Self>(s)?),
-            None => Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidFilename,
-                String::from("path is not UTF-8"),
-            )),
-        }
+    fn normalize_path(&self, path: impl AsRef<Path>) -> Result<VfsPathBuf, std::io::Error> {
+        let path = self.sanitize(path)?;
+
+        // SAFETY: Called `sanitize` before.
+        unsafe { Ok(VfsPathBuf::new_unchecked(path)) }
     }
 
     fn read_file_to_string(
@@ -263,7 +294,8 @@ mod tests {
     #[test]
     fn vfspath_is_a_path() {
         let path = Path::new("test.kdl");
-        let path2 = VfsPath::new(&path);
+        // SAFETY: It's a test.
+        let path2 = unsafe { VfsPath::new_unchecked(&path) };
 
         assert_eq!(&path2.inner, path);
         assert_eq!(path2.inner.as_os_str(), path.as_os_str());
@@ -282,7 +314,8 @@ mod tests {
 
     #[test]
     fn vfspath_can_clone_into_vfspathbuf() {
-        let vfs_path = VfsPath::new("a");
+        // SAFETY: It's a test.
+        let vfs_path = unsafe { VfsPath::new_unchecked("a") };
         let mut path = VfsPathBuf {
             inner: PathBuf::new(),
         };
@@ -294,7 +327,8 @@ mod tests {
 
     #[test]
     fn vfspathbuf_to_string_lossy_works() {
-        let path_a = VfsPath::new("a").to_owned();
+        // SAFETY: It's a test.
+        let path_a = unsafe { VfsPath::new_unchecked("a") }.to_owned();
         assert_eq!(path_a.to_string_lossy(), Cow::Borrowed("a"));
 
         #[cfg(not(windows))]
@@ -315,7 +349,8 @@ mod tests {
         #[cfg(windows)]
         let os_str = &os_string;
 
-        let path_b = VfsPath::new(os_str).to_owned();
+        // SAFETY: It's a test.
+        let path_b = unsafe { VfsPath::new_unchecked(os_str) }.to_owned();
 
         let expected: Cow<'_, str> = Cow::Owned(String::from("ab�"));
         assert_eq!(path_b.to_string_lossy(), expected);
@@ -323,7 +358,8 @@ mod tests {
 
     #[test]
     fn vfspathbuf_derefs_from_box() {
-        let path = VfsPath::new("a").to_owned();
+        // SAFETY: It's a test.
+        let path = unsafe { VfsPath::new_unchecked("a") }.to_owned();
         let boxed_path = Box::new(path.clone());
         assert_eq!(path, *boxed_path);
         assert_eq!(&path.inner, "a");
@@ -333,7 +369,9 @@ mod tests {
     fn inmem_vfs_adds_files() {
         let mut fs = InMemoryFS::new();
 
-        let path = InMemoryFS::normalize_path(Path::new("foo")).expect("normalization works");
+        let path = fs
+            .normalize_path(Path::new("foo"))
+            .expect("normalization works");
 
         let () = fs.add_file(&path, "abcd").expect("can add file");
 
@@ -347,9 +385,10 @@ mod tests {
     #[test]
     fn inmem_vfs_normalizes() {
         let path = Path::new("foo.kdl");
+        let vfs = InMemoryFS::new();
         assert_eq!(
             *path,
-            InMemoryFS::normalize_path(path)
+            vfs.normalize_path(path)
                 .expect("cannot error: path is UTF-8")
                 .inner
         );
@@ -357,21 +396,21 @@ mod tests {
         let path = PathBuf::from_iter(["test", "foo.kdl"]);
         assert_eq!(
             path,
-            InMemoryFS::normalize_path(&path)
+            vfs.normalize_path(&path)
                 .expect("cannot error: path is UTF-8")
                 .inner
         );
 
         assert_eq!(
             *Path::new("foo.kdl"),
-            InMemoryFS::normalize_path(&PathBuf::from_iter(["test", "..", "foo.kdl"]))
+            vfs.normalize_path(PathBuf::from_iter(["test", "..", "foo.kdl"]))
                 .expect("cannot error: path is UTF-8")
                 .inner
         );
 
         assert_eq!(
             PathBuf::from_iter(["foo", "bar", "quox", "a..kdl"]),
-            InMemoryFS::normalize_path(&PathBuf::from_iter([
+            vfs.normalize_path(PathBuf::from_iter([
                 ".", "foo", "bax", "..", "bar", ".", "ooo", "..", "quox", "a..kdl"
             ]))
             .expect("cannot error: path is UTF-8")

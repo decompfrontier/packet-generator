@@ -1,5 +1,7 @@
 #![expect(dead_code, reason = "The generators are not implemented yet.")]
 
+use std::path::PathBuf;
+
 use bpaf::Bpaf;
 
 /// The tool can generate bindings for one of the following programming
@@ -52,8 +54,7 @@ pub enum ProgrammingLanguage {
 }
 
 #[derive(Debug, Clone, Bpaf)]
-#[bpaf(options)]
-pub enum CliArgs {
+pub enum Command {
     /// Parses a KDL file and dumps its representation, without generating
     /// anything else.
     #[bpaf(command("dump"))]
@@ -90,22 +91,25 @@ pub enum CliArgs {
     Version {},
 }
 
-pub mod commands {
-    use bpaf::Bpaf;
+#[derive(Debug, Clone, Bpaf)]
+#[bpaf(options)]
+pub struct CliArgs {
+    /// The initial path from which we should accept paths when parsing
+    /// files.
+    ///
+    /// This option should be set with care, since it can allow an attacker
+    /// to (possibly) read arbitrary files via malicious KDLs.
+    /// By default, this is the current working directory, so
+    /// `packet-generator` would not access files outside of it.
+    #[bpaf(
+            long,
+            fallback_with(std::env::current_dir),
+            format_fallback(|path, f| write!(f, "current working directory ({})", path.display()))
+        )]
+    pub parser_root: PathBuf,
 
-    #[derive(Debug, Clone, Bpaf)]
-    pub struct Generate {
-        /// KDL definition file to parse.
-        ///
-        /// Example: mst/unit.kdl
-        #[bpaf(positional("FILENAME"))]
-        pub filename: String,
-
-        /// The directory were to generate implementations for the definitions
-        /// provided in FILENAME.
-        #[bpaf(short, long)]
-        pub output_directory: String,
-    }
+    #[bpaf(external)]
+    pub command: Command,
 }
 
 pub fn parse_args() -> CliArgs {
