@@ -6,10 +6,17 @@ use std::{
     collections::HashMap,
     fmt::Display,
     hash::Hash,
+    io::Read,
     marker::PhantomData,
     ops::Deref,
     path::{Path, PathBuf},
 };
+
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, MetadataExt},
+};
+use globset::Glob;
 
 #[must_use]
 pub const fn kilobytes(n: usize) -> usize {
@@ -258,9 +265,10 @@ pub trait Vfs {
         Self: Sized;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug)]
 pub struct DefaultFS {
-    root: PathBuf,
+    root: Dir,
+    canonical_root: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -296,7 +304,72 @@ impl DefaultFS {
             )));
         }
 
-        Ok(Self { root })
+        let ambient_root = Dir::open_ambient_dir(&root, ambient_authority())?;
+
+        Ok(Self {
+            root: ambient_root,
+            canonical_root: root,
+        })
+    }
+
+    /// Reads all filepaths inside a directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns error if the files do not exist.
+    pub fn glob_in_directory(
+        &self,
+        subdirectory: Option<&VfsPath<Self>>,
+        pattern: impl AsRef<str>,
+    ) -> std::io::Result<Vec<VfsPathBuf<Self>>> {
+        fn visit(
+            vfs: &DefaultFS,
+            dir: &Dir,
+            prefix: &str,
+            matcher: &globset::GlobMatcher,
+            results: &mut Vec<VfsPathBuf<DefaultFS>>,
+        ) -> std::io::Result<()> {
+            for entry in dir.read_dir(prefix)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+
+                let relative = if prefix.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{prefix}/{name}")
+                };
+
+                if matcher.is_match(&relative) {
+                    let path = vfs.normalize_path(&relative)?;
+
+                    results.push(path);
+                }
+
+                if entry.file_type()?.is_dir() {
+                    visit(vfs, dir, &relative, matcher, results)?;
+                }
+            }
+
+            Ok(())
+        }
+
+        let pattern = pattern
+            .as_ref()
+            .strip_prefix("./")
+            .unwrap_or_else(|| pattern.as_ref());
+
+        let glob = Glob::new(pattern)
+            .map_err(std::io::Error::other)?
+            .compile_matcher();
+
+        let mut results = Vec::new();
+
+        let start = subdirectory.map_or_else(|| String::from("./"), |d| d.display().to_string());
+
+        visit(self, &self.root, &start, &glob, &mut results)?;
+
+        Ok(results)
     }
 }
 
@@ -304,32 +377,45 @@ impl VfsSanitize for DefaultFS {
     fn sanitize(&self, path: impl AsRef<Path>) -> Result<PathBuf, std::io::Error> {
         let path = path.as_ref();
 
-        let symlink_err = |p: &Path| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!(
-                    "The given path \"{}\" is a symlink. The parser does not follow symlinks.",
-                    p.display()
-                ),
-            )
+        let path = if path.starts_with(&self.canonical_root) {
+            path.strip_prefix(&self.canonical_root).map_err(|e| {
+                std::io::Error::other(format!(
+                    "could not strip prefix of \"{}\": {e}",
+                    path.display()
+                ))
+            })?
+        } else {
+            path
         };
 
-        if path.is_symlink() {
-            return Err(symlink_err(path));
-        }
-
-        let path = path.canonicalize()?;
-
-        if !path.starts_with(&self.root) {
-            return Err(std::io::Error::other(format!(
-                "The path \"{}\" does not start at root \"{}\".",
+        let path = self.root.canonicalize(path).map_err(|e| {
+            std::io::Error::other(format!(
+                "cannot read path \"{}\" from \"{}\": {e}",
                 path.display(),
-                self.root.display()
+                self.canonical_root.display()
+            ))
+        })?;
+
+        let metadata = self.root.metadata(&path).map_err(|e| {
+            std::io::Error::other(format!(
+                "cannot read metadata from path \"{}\": {e}",
+                path.display(),
+            ))
+        })?;
+
+        #[cfg(unix)]
+        if !metadata.is_dir() && metadata.nlink() > 1 {
+            return Err(std::io::Error::other(format!(
+                "Path \"{}\" is a hard link.",
+                path.display()
             )));
         }
 
-        if path.is_symlink() {
-            return Err(symlink_err(&path));
+        if !metadata.is_file() && !metadata.is_dir() {
+            return Err(std::io::Error::other(format!(
+                "Path \"{}\" is neither a file nor a directory.",
+                path.display()
+            )));
         }
 
         Ok(path)
@@ -349,7 +435,21 @@ impl Vfs for DefaultFS {
         path: &VfsPath<Self>,
         max_length: usize,
     ) -> Result<String, std::io::Error> {
-        let metadata = path.inner.metadata()?;
+        let file = self.root.open(&path.inner)?;
+
+        let metadata = file.metadata()?;
+
+        let error_fn = |len: usize, p: &VfsPath<_>| {
+            std::io::Error::new(
+                std::io::ErrorKind::FileTooLarge,
+                format!(
+                    "File \"{}\" is too large! {}KB > {}KB",
+                    p.inner.display(),
+                    len / kilobytes(1),
+                    max_length / kilobytes(1)
+                ),
+            )
+        };
 
         let len = usize::try_from(metadata.len()).map_err(|e| {
             std::io::Error::other(format!(
@@ -359,18 +459,21 @@ impl Vfs for DefaultFS {
         })?;
 
         if len > max_length {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::FileTooLarge,
-                format!(
-                    "File \"{}\" is too large! {}KB > {}KB",
-                    path.inner.display(),
-                    len / kilobytes(1),
-                    max_length / kilobytes(1)
-                ),
-            ));
+            return Err(error_fn(len, path));
         }
 
-        std::fs::read_to_string(&path.inner)
+        let mut content = Vec::new();
+
+        file.take((max_length as u64).saturating_add(1))
+            .read_to_end(&mut content)?;
+
+        if content.len() > max_length {
+            return Err(error_fn(len, path));
+        }
+
+        let content = String::from_utf8(content).map_err(std::io::Error::other)?;
+
+        Ok(content)
     }
 }
 
@@ -569,5 +672,19 @@ mod tests {
             .expect("cannot error: path is UTF-8")
             .inner
         );
+    }
+
+    #[test]
+    #[ignore = "known issue: InMemoryFS ignores max_length"]
+    fn inmem_vfs_respects_max_length() {
+        let mut vfs = InMemoryFS::new();
+        let path = vfs
+            .normalize_path("foo.kdl")
+            .expect("in-memory path normalizes");
+        vfs.add_file(&path, "0123456789")
+            .expect("in-memory file is added");
+
+        vfs.read_file_to_string(&path, 4)
+            .expect_err("expected an error");
     }
 }

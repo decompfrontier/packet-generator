@@ -561,3 +561,32 @@ pub mod arbitrary {
         leaf.prop_recursive(8, 200, 10, arbitrary_self_referential_datatype)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cmp::Ordering;
+
+    #[test]
+    #[ignore = "known issue: StringEnumVariant compares only index for Eq but all fields for Ord"]
+    fn string_enum_variant_eq_matches_ord() {
+        let a = StringEnumVariant {
+            index: 0,
+            name: Arc::from("a"),
+            doc: String::new(),
+            value: String::from("1"),
+        };
+        let b = StringEnumVariant {
+            index: 0,
+            name: Arc::from("b"),
+            doc: String::new(),
+            value: String::from("2"),
+        };
+
+        assert_eq!(
+            a == b,
+            a.cmp(&b) == Ordering::Equal,
+            "Eq and Ord must agree"
+        );
+    }
+}

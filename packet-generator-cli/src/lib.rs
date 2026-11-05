@@ -1,39 +1,34 @@
-use itertools::Itertools;
 use miette::{Context, IntoDiagnostic};
 use packet_generator::{
     kdl_parser::{ParserOpts, ParsingWarnings, UnparsedKdl, schema::RawDocument},
-    vfs::{Vfs, VfsPath},
+    vfs::{DefaultFS, VfsPath},
 };
 
 /// Reads KDL in a directory for the CLI.
 ///
+/// The specific `subdirectory` can be provided, otherwise it's the VFS root.
+///
 /// # Errors
 ///
 /// Errors if we cannot read the files from the filesystem.
-pub fn read_all_kdls_from_directory<V: Vfs>(
-    input: &VfsPath<V>,
-    parser_opts: &ParserOpts<V>,
+pub fn read_all_kdls_from_directory(
+    subdirectory: Option<&VfsPath<DefaultFS>>,
+    parser_opts: &ParserOpts<DefaultFS>,
 ) -> Result<(RawDocument, ParsingWarnings), miette::Report> {
-    let files_to_read = glob::glob(&format!("{}/**/*.kdl", input.display()))
-        .into_diagnostic()
-        .wrap_err_with(|| format!("error creating glob pattern for '{}'", input.display()))?;
-
     let vfs = parser_opts.vfs();
 
-    let paths = files_to_read
-        .process_results(|maybe_paths| {
-            maybe_paths
-                .map(|p| -> Result<_, miette::Report> {
-                    let p = vfs.normalize_path(p).into_diagnostic()?;
-                    Ok(UnparsedKdl::new_owned(p))
-                })
-                .collect::<Result<Vec<_>, _>>()
-        })
+    let files_to_read = vfs
+        .glob_in_directory(subdirectory, "**/*.kdl")
         .into_diagnostic()
-        .wrap_err("cannot read globs")??;
+        .wrap_err("cannot glob files in filesystem")?;
+
+    let files_to_read = files_to_read
+        .iter()
+        .map(|f| UnparsedKdl::new(f))
+        .collect::<Vec<_>>();
 
     Ok(packet_generator::kdl_parser::raw_parse_kdl(
-        &paths,
+        &files_to_read,
         parser_opts,
     )?)
 }
@@ -60,16 +55,12 @@ mod tests {
         let vfs = parser_opts.vfs();
 
         let assets_dir = vfs
-            .normalize_path(PathBuf::from_iter(&[
-                env!("CARGO_MANIFEST_DIR"),
-                "tests",
-                "assets",
-            ]))
+            .normalize_path(PathBuf::from_iter(&["tests", "assets"]))
             .map_err(|e| miette::miette!(e))?;
 
         dbg!(&assets_dir);
 
-        let (document, warnings) = read_all_kdls_from_directory(&assets_dir, &parser_opts)?;
+        let (document, warnings) = read_all_kdls_from_directory(Some(&assets_dir), &parser_opts)?;
 
         if warnings.are_there_any() {
             warnings.print_warnings_if_any();

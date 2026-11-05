@@ -67,7 +67,7 @@ fn main() -> Result<(), miette::Report> {
             let disk_path = PathBuf::from(&input);
 
             let (doc, warnings) = if disk_path.is_dir() {
-                read_all_kdls_from_directory(&path, &parser_opts)?
+                read_all_kdls_from_directory(Some(&path), &parser_opts)?
             } else {
                 let unparsed_document = UnparsedKdl::new_owned(path);
                 packet_generator::kdl_parser::raw_parse_kdl(&[unparsed_document], &parser_opts)?

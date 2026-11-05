@@ -28,10 +28,9 @@ fn setup_e2e_registry(main_file: PathBuf) -> (DefinitionRegistry, ParsingWarning
         let vfs = DefaultFS::new(cwd).expect("The root is wellformed");
         ParserOpts::new(vfs)
     };
-    let path = PathBuf::from(PROJECT_DIR).join(main_file);
     let path = parser_opts
         .vfs()
-        .normalize_path(path)
+        .normalize_path(main_file)
         .expect("We control the test");
     let unparsed_kdl = UnparsedKdl::new(&path);
     packet_generator::parse_kdl(&[unparsed_kdl], &parser_opts)
