@@ -1,7 +1,9 @@
 // TODO(anri): rename the module.
 //! Module for parsing the KDL files into [`Document`]s.
 
-use crate::{intermediate::DefinitionRegistry, kdl_parser::schema::RawDocument, vfs::Vfs};
+use crate::{intermediate::DefinitionRegistry, kdl_parser::schema::RawDocument};
+
+use vfs::Vfs;
 
 mod errors;
 mod parser;
@@ -21,7 +23,7 @@ pub struct Document(RawDocument);
 
 /// The trait parameter `V` specifies which [VFS](crate::vfs) to use.
 #[derive(Debug, Clone)]
-pub struct ParserOpts<V = crate::vfs::DefaultFS>
+pub struct ParserOpts<V = vfs::DiskFS>
 where
     V: Vfs,
 {

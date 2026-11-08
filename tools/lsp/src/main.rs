@@ -4,15 +4,13 @@
 use std::{env::current_dir, error::Error};
 
 use dashmap::DashMap;
-use packet_generator::{
-    kdl_parser::{
-        ParserOpts, ParsingError, UnparsedKdl,
-        schema::{JsonDefinition, RawDocument},
-    },
-    vfs::{DefaultFS, Vfs},
+use packet_generator::kdl_parser::{
+    ParserOpts, ParsingError, UnparsedKdl,
+    schema::{JsonDefinition, RawDocument},
 };
 use ropey::Rope;
 use tower_lsp::{Client, LanguageServer, LspService, Server, async_trait, jsonrpc, lsp_types::*};
+use vfs::{DiskFS, DiskFSRoot, Vfs};
 
 fn char_to_position(char_idx: usize, rope: &Rope) -> Position {
     let line_idx = rope.char_to_line(char_idx);
@@ -42,6 +40,17 @@ fn to_lsp_sev(sev: miette::Severity) -> DiagnosticSeverity {
     }
 }
 
+fn search_start(document: &RawDocument, path: &str, char_off: usize) -> bool {
+    document
+        .json_definitions
+        .iter()
+        .any(|def: &JsonDefinition| {
+            char_off >= def.span.offset()
+                && char_off <= (def.span.offset() + def.span.len())
+                && def.source_info.name == path
+        })
+}
+
 #[derive()]
 struct Backend {
     client: Client,
@@ -51,9 +60,9 @@ struct Backend {
 }
 
 impl Backend {
-    async fn on_change(&self, uri: Url, text: &str) {
+    fn on_change(&self, uri: &Url, text: &str) {
         let rope = Rope::from_str(text);
-        self.files.insert(uri.to_string(), rope.clone());
+        self.files.insert(uri.to_string(), rope);
     }
 }
 
@@ -135,8 +144,7 @@ impl LanguageServer for Backend {
     }
 
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
-        self.on_change(params.text_document.uri, &params.text_document.text)
-            .await;
+        self.on_change(&params.text_document.uri, &params.text_document.text);
     }
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
@@ -144,13 +152,12 @@ impl LanguageServer for Backend {
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
-        self.on_change(params.text_document.uri, &params.content_changes[0].text)
-            .await;
+        self.on_change(&params.text_document.uri, &params.content_changes[0].text);
     }
 
     async fn did_save(&self, params: DidSaveTextDocumentParams) {
         if let Some(text) = params.text.as_ref() {
-            self.on_change(params.text_document.uri, text).await;
+            self.on_change(&params.text_document.uri, text);
         }
     }
 
@@ -174,22 +181,9 @@ impl LanguageServer for Backend {
             return Ok(None);
         };
 
-        async fn search_start(document: &RawDocument, path: &str, char_off: usize) -> bool {
-            let maybe_json = document
-                .json_definitions
-                .iter()
-                .find(|def: &&JsonDefinition| {
-                    char_off >= def.span.offset()
-                        && char_off <= (def.span.offset() + def.span.len())
-                        && def.source_info.name == path
-                });
-
-            maybe_json.is_some()
-        }
-
         let mut completions = vec![];
 
-        if search_start(&document, path, position).await {
+        if search_start(&document, path, position) {
             completions.push(CompletionItem {
                 label: String::from("doc"),
                 // label_details: todo!(),
@@ -253,7 +247,7 @@ impl LanguageServer for Backend {
             .vfs()
             .normalize_path(path)
             .map_err(|e| jsonrpc::Error::invalid_params(format!("{e}")))?;
-        let unparsed_kdl = UnparsedKdl::new_owned(path);
+        let unparsed_kdl = UnparsedKdl::new(path.as_path_ref());
 
         let res = packet_generator::kdl_parser::raw_parse_kdl(&[unparsed_kdl], &self.parser_opts);
 
@@ -365,25 +359,31 @@ impl LanguageServer for Backend {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
-    let stdin = tokio::io::stdin();
-    let stdout = tokio::io::stdout();
-
+fn main() -> Result<(), Box<dyn Error>> {
     let parser_opts = {
         let cwd = current_dir()?;
-        let vfs = DefaultFS::new(cwd)?;
+        let root = DiskFSRoot::new("default", cwd)?;
+        let vfs = DiskFS::new([root])?;
         ParserOpts::new(vfs)
     };
 
-    let (service, socket) = LspService::new(|client| Backend {
-        client,
-        files: DashMap::new(),
-        semantic_map: DashMap::new(),
-        parser_opts,
-    });
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
 
-    Server::new(stdin, stdout, socket).serve(service).await;
+    runtime.block_on(async {
+        let stdin = tokio::io::stdin();
+        let stdout = tokio::io::stdout();
+
+        let (service, socket) = LspService::new(|client| Backend {
+            client,
+            files: DashMap::new(),
+            semantic_map: DashMap::new(),
+            parser_opts,
+        });
+
+        Server::new(stdin, stdout, socket).serve(service).await;
+    });
 
     Ok(())
 }

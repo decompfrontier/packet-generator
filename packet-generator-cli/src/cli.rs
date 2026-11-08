@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use bpaf::Bpaf;
+use bpaf::{Bpaf, Parser, long};
 
 /// The tool can generate bindings for one of the following programming
 /// languages. Make sure to select the one you care about.
@@ -91,22 +91,42 @@ pub enum Command {
     Version {},
 }
 
+fn parse_roots(s: impl AsRef<str>) -> Result<(String, PathBuf), &'static str> {
+    let (key, value) = s.as_ref().split_once('=').ok_or("expected NAME=VALUE")?;
+    Ok((key.to_string(), PathBuf::from(value)))
+}
+
+fn add_root() -> impl Parser<Vec<(String, PathBuf)>> {
+    long("with-root")
+        .short('r')
+        .help(
+            "\
+Root path from which the parser can read/write files.
+
+This option should be set with care, since it can allow an attacker
+ to (possibly) read arbitrary files via malicious KDLs.
+ By default, this is the current working directory, so
+ `packet-generator` would not access files outside of it.
+
+Specifying this option once removes the current directory from the
+ list of paths, that is it has to be added again on its own.
+ Multiple roots can be specified at the same time; the parser will try to
+ understand on its own how to resolve which file.
+
+Cannot be set to the root drive (/, C:\\, ...).
+
+[NAME] is flavor text to disambiguate two files with same filename.",
+        )
+        .argument::<String>("NAME=VALUE")
+        .parse(parse_roots)
+        .many()
+}
+
 #[derive(Debug, Clone, Bpaf)]
 #[bpaf(options)]
 pub struct CliArgs {
-    /// The initial path from which we should accept paths when parsing
-    /// files.
-    ///
-    /// This option should be set with care, since it can allow an attacker
-    /// to (possibly) read arbitrary files via malicious KDLs.
-    /// By default, this is the current working directory, so
-    /// `packet-generator` would not access files outside of it.
-    #[bpaf(
-            long,
-            fallback_with(std::env::current_dir),
-            format_fallback(|path, f| write!(f, "current working directory ({})", path.display()))
-        )]
-    pub parser_root: PathBuf,
+    #[bpaf(external(add_root))]
+    pub parser_roots: Vec<(String, PathBuf)>,
 
     #[bpaf(external)]
     pub command: Command,

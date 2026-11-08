@@ -9,11 +9,11 @@ use std::{env::current_dir, path::PathBuf};
 use miette::{Context, IntoDiagnostic, miette};
 use packet_generator::generators::write_sources;
 use packet_generator::kdl_parser::UnparsedKdl;
-use packet_generator::vfs::{DefaultFS, Vfs};
 use packet_generator::{
     generators::{self, Generator, cpp::CxxGenerator},
     kdl_parser::ParserOpts,
 };
+use vfs::{DiskFS, DiskFSRoot, Vfs};
 
 use packet_generator_cli::read_all_kdls_from_directory;
 
@@ -24,17 +24,27 @@ mod cli;
 fn main() -> Result<(), miette::Report> {
     let args = cli::parse_args();
 
-    let parser_root = args.parser_root;
+    let mut roots: Vec<_> = args
+        .parser_roots
+        .iter()
+        .map(|(name, path)| -> Result<_, _> { DiskFSRoot::new(name, path) })
+        .collect::<Result<_, _>>()
+        .into_diagnostic()?;
+
+    if roots.is_empty() {
+        let cwd = current_dir().map_err(|e| miette::miette!(e))?;
+        roots.push(DiskFSRoot::new("cwd", cwd).into_diagnostic()?);
+    }
 
     let parser_opts = {
-        let vfs = DefaultFS::new(&parser_root).into_diagnostic()?;
+        let vfs = DiskFS::new(roots).into_diagnostic()?;
         ParserOpts::new(vfs)
     };
 
     match args.command {
         cli::Command::DumpRepresentation { input } => {
             let path = parser_opts.vfs().normalize_path(input).into_diagnostic()?;
-            let unparsed_document = UnparsedKdl::new_owned(path);
+            let unparsed_document = UnparsedKdl::new(path.as_path_ref());
 
             let (doc, warnings) =
                 packet_generator::kdl_parser::raw_parse_kdl(&[unparsed_document], &parser_opts)?;
@@ -67,9 +77,9 @@ fn main() -> Result<(), miette::Report> {
             let disk_path = PathBuf::from(&input);
 
             let (doc, warnings) = if disk_path.is_dir() {
-                read_all_kdls_from_directory(Some(&path), &parser_opts)?
+                read_all_kdls_from_directory("cwd", Some(path.as_path_ref()), &parser_opts)?
             } else {
-                let unparsed_document = UnparsedKdl::new_owned(path);
+                let unparsed_document = UnparsedKdl::new(path.as_path_ref());
                 packet_generator::kdl_parser::raw_parse_kdl(&[unparsed_document], &parser_opts)?
             };
 

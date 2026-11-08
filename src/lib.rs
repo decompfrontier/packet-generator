@@ -11,12 +11,11 @@ pub mod generators;
 pub mod intermediate;
 pub mod kdl_parser;
 
-pub mod vfs;
+use std::hash::Hash;
 
-use crate::{
-    kdl_parser::{ParserOpts, ParsingError, ParsingWarnings, UnparsedKdl},
-    vfs::Vfs,
-};
+use crate::kdl_parser::{ParserOpts, ParsingError, ParsingWarnings, UnparsedKdl};
+
+use vfs::Vfs;
 
 /// Parses a KDL file into a registry of definitions that can be used for
 /// generating source code.
@@ -45,7 +44,7 @@ use crate::{
 /// let path = PathBuf::from("foo.kdl");
 /// let vfs_path = opts.vfs().normalize_path(path).expect("Path is ok");
 ///
-/// let unparsed_kdl = UnparsedKdl::new(&vfs_path);
+/// let unparsed_kdl = UnparsedKdl::new(vfs_path.as_path_ref());
 ///
 /// match packet_generator::parse_kdl(&[unparsed_kdl], &opts) {
 ///     Ok((registry, _warnings)) => {
@@ -65,7 +64,10 @@ use crate::{
 pub fn parse_kdl<V: Vfs>(
     documents: &[UnparsedKdl<'_, V>],
     opts: &ParserOpts<V>,
-) -> Result<(intermediate::DefinitionRegistry, ParsingWarnings), ParsingError> {
+) -> Result<(intermediate::DefinitionRegistry, ParsingWarnings), ParsingError>
+where
+    V::Root: Eq + Hash,
+{
     let (raw_document, warnings) = kdl_parser::raw_parse_kdl(documents, opts)?;
 
     let document = raw_document.finalize()?;

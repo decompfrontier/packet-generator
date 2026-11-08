@@ -9,9 +9,10 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use packet_generator::{
     intermediate::DefinitionRegistry,
     kdl_parser::{ParserOpts, ParsingError, ParsingWarnings, UnparsedKdl},
-    vfs::{InMemoryFS, Vfs},
 };
+
 use std::path::PathBuf;
+use vfs::{InMemoryFS, Vfs};
 
 fn parse_files(
     unparsed_kdls: &[UnparsedKdl<'_, InMemoryFS>],
@@ -40,7 +41,7 @@ fn add_all_paths(prefix: &str, directory: &str, fs: &mut InMemoryFS) {
         let vfs_path = fs.normalize_path(vfs_path).expect("we control files");
 
         // SAFETY: It's a benchmark.
-        let _file = fs.add_file(&vfs_path, &content);
+        let _file = fs.add_file(&vfs_path.as_path_ref(), &content);
     }
 }
 
@@ -67,7 +68,7 @@ fn build_gamefrontier_input() -> (&'static str, PathBuf, ParserOpts<InMemoryFS>)
     let vfs_path = fs.normalize_path("all.kdl").expect("we control files");
 
     // SAFETY: It's a benchmark.
-    let _file = fs.add_file(&vfs_path, main_content);
+    let _file = fs.add_file(&vfs_path.as_path_ref(), main_content);
 
     let opts = ParserOpts::new(fs);
 
@@ -87,7 +88,7 @@ fn criterion_benchmark(c: &mut Criterion) {
             criterion::BenchmarkId::from_parameter("stress-test files"),
             &(main_content, path, &opts),
             |b, input| {
-                let unparsed_kdl = UnparsedKdl::new(&input.1);
+                let unparsed_kdl = UnparsedKdl::new(input.1.as_path_ref());
                 let files = &[unparsed_kdl];
                 b.iter_with_large_drop(|| parse_files(files, input.2));
             },
@@ -104,7 +105,7 @@ fn criterion_benchmark(c: &mut Criterion) {
             criterion::BenchmarkId::from_parameter("Brave Frontier files"),
             &(main_content, path, &opts),
             |b, input| {
-                let unparsed_kdl = UnparsedKdl::new(&input.1);
+                let unparsed_kdl = UnparsedKdl::new(input.1.as_path_ref());
                 let files = &[unparsed_kdl];
                 b.iter_with_large_drop(|| parse_files(files, input.2));
             },

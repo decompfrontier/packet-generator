@@ -1,8 +1,7 @@
 use miette::{Context, IntoDiagnostic};
-use packet_generator::{
-    kdl_parser::{ParserOpts, ParsingWarnings, UnparsedKdl, schema::RawDocument},
-    vfs::{DefaultFS, VfsPath},
-};
+use packet_generator::kdl_parser::{ParserOpts, ParsingWarnings, UnparsedKdl, schema::RawDocument};
+
+use vfs::{DiskFS, VfsPathRef};
 
 /// Reads KDL in a directory for the CLI.
 ///
@@ -12,19 +11,20 @@ use packet_generator::{
 ///
 /// Errors if we cannot read the files from the filesystem.
 pub fn read_all_kdls_from_directory(
-    subdirectory: Option<&VfsPath<DefaultFS>>,
-    parser_opts: &ParserOpts<DefaultFS>,
+    root_label: impl AsRef<str>,
+    subdirectory: Option<VfsPathRef<'_, DiskFS>>,
+    parser_opts: &ParserOpts<DiskFS>,
 ) -> Result<(RawDocument, ParsingWarnings), miette::Report> {
     let vfs = parser_opts.vfs();
 
     let files_to_read = vfs
-        .glob_in_directory(subdirectory, "**/*.kdl")
+        .glob_in_directory(root_label, subdirectory, "**/*.kdl")
         .into_diagnostic()
         .wrap_err("cannot glob files in filesystem")?;
 
     let files_to_read = files_to_read
         .iter()
-        .map(|f| UnparsedKdl::new(f))
+        .map(|f| UnparsedKdl::new(f.as_path_ref()))
         .collect::<Vec<_>>();
 
     Ok(packet_generator::kdl_parser::raw_parse_kdl(
@@ -36,10 +36,9 @@ pub fn read_all_kdls_from_directory(
 #[cfg(test)]
 mod tests {
     #![allow(clippy::panic_in_result_fn, reason = "Sir, this is a test")]
-    use packet_generator::{
-        intermediate::schema::Definition,
-        vfs::{DefaultFS, Vfs},
-    };
+    use packet_generator::intermediate::schema::Definition;
+
+    use vfs::{DiskFS, DiskFSRoot, Vfs};
 
     use super::*;
     use std::{env::current_dir, path::PathBuf};
@@ -48,7 +47,8 @@ mod tests {
     fn read_directory_works() -> Result<(), miette::Report> {
         let parser_opts = {
             let cwd = current_dir().map_err(|e| miette::miette!(e))?;
-            let vfs = DefaultFS::new(cwd).into_diagnostic()?;
+            let root = DiskFSRoot::new("project-dir", cwd).into_diagnostic()?;
+            let vfs = DiskFS::new([root]).into_diagnostic()?;
             ParserOpts::new(vfs)
         };
 
@@ -60,7 +60,11 @@ mod tests {
 
         dbg!(&assets_dir);
 
-        let (document, warnings) = read_all_kdls_from_directory(Some(&assets_dir), &parser_opts)?;
+        let (document, warnings) = read_all_kdls_from_directory(
+            "project-dir",
+            Some(assets_dir.as_path_ref()),
+            &parser_opts,
+        )?;
 
         if warnings.are_there_any() {
             warnings.print_warnings_if_any();
