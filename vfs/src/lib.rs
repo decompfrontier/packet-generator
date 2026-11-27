@@ -152,7 +152,8 @@ impl<V: Vfs> VfsPathBuf<V> {
     #[must_use]
     pub fn as_path_ref(&self) -> VfsPathRef<'_, V> {
         VfsPathRef {
-            // SAFETY: This path was validated when the VfsPathBuf was constructed.
+            // SAFETY: This path was validated when the VfsPathBuf was
+            // constructed.
             path: unsafe { VfsPath::new_unchecked(&self.inner) },
             root: &self.root,
             _vfs: PhantomData,
@@ -306,7 +307,7 @@ pub trait VfsRoot {
 }
 
 /// A Virtual File System trait for generically reading files.
-pub trait Vfs {
+pub trait Vfs: Sync {
     type Root: VfsRoot + Send + Sync;
 
     /// Normalizes a path in some VFS-specific representation.

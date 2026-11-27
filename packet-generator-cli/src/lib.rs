@@ -1,5 +1,5 @@
 use miette::{Context, IntoDiagnostic};
-use packet_generator::kdl_parser::{ParserOpts, ParsingWarnings, UnparsedKdl, schema::RawDocument};
+use packet_generator::kdl_parser::{Parser, RawParse};
 
 use vfs::{DiskFS, VfsPathRef};
 
@@ -13,24 +13,16 @@ use vfs::{DiskFS, VfsPathRef};
 pub fn read_all_kdls_from_directory(
     root_label: impl AsRef<str>,
     subdirectory: Option<VfsPathRef<'_, DiskFS>>,
-    parser_opts: &ParserOpts<DiskFS>,
-) -> Result<(RawDocument, ParsingWarnings), miette::Report> {
-    let vfs = parser_opts.vfs();
+    parser: &Parser<DiskFS>,
+) -> Result<RawParse, miette::Report> {
+    let vfs = parser.vfs();
 
     let files_to_read = vfs
         .glob_in_directory(root_label, subdirectory, "**/*.kdl")
         .into_diagnostic()
         .wrap_err("cannot glob files in filesystem")?;
 
-    let files_to_read = files_to_read
-        .iter()
-        .map(|f| UnparsedKdl::new(f.as_path_ref()))
-        .collect::<Vec<_>>();
-
-    Ok(packet_generator::kdl_parser::raw_parse_kdl(
-        &files_to_read,
-        parser_opts,
-    )?)
+    Ok(parser.parse(files_to_read.iter().map(|file| file.as_path_ref())))
 }
 
 #[cfg(test)]
@@ -45,14 +37,14 @@ mod tests {
 
     #[test]
     fn read_directory_works() -> Result<(), miette::Report> {
-        let parser_opts = {
+        let parser = {
             let cwd = current_dir().map_err(|e| miette::miette!(e))?;
             let root = DiskFSRoot::new("project-dir", cwd).into_diagnostic()?;
             let vfs = DiskFS::new([root]).into_diagnostic()?;
-            ParserOpts::new(vfs)
+            Parser::new(vfs)
         };
 
-        let vfs = parser_opts.vfs();
+        let vfs = parser.vfs();
 
         let assets_dir = vfs
             .normalize_path(PathBuf::from_iter(&["tests", "assets"]))
@@ -60,20 +52,22 @@ mod tests {
 
         dbg!(&assets_dir);
 
-        let (document, warnings) = read_all_kdls_from_directory(
-            "project-dir",
-            Some(assets_dir.as_path_ref()),
-            &parser_opts,
-        )?;
+        let report =
+            read_all_kdls_from_directory("project-dir", Some(assets_dir.as_path_ref()), &parser)?;
 
-        if warnings.are_there_any() {
-            warnings.print_warnings_if_any();
+        if report.has_fatal_errors() {
+            miette::bail!("There were errors");
+        }
+
+        if report.has_warnings() {
             miette::bail!("There were warnings");
         }
 
-        let document = document.finalize()?;
+        let (document, diagnostics) = report.finalize().map_err(miette::Report::new)?;
+        diagnostics.print();
 
-        let definitions = packet_generator::kdl_parser::document_to_definitions(document)?;
+        let definitions = document.into_registry()
+            .map_err(miette::Report::new)?;
 
         dbg!(&definitions);
 

@@ -14,7 +14,7 @@ use crate::{
         },
     },
     kdl_parser::{
-        Diagnostic,
+        Diagnostic, Diagnostics,
         schema::{
             self, BoolEncoding, DataType as SchemaDataType, JsonDefinition as SchemaJsonDefinition,
             JsonField as SchemaJsonField, NumberEncoding as SchemaNumberEncoding,
@@ -194,14 +194,12 @@ pub fn add_enum_definitions(
     }
 }
 
-#[expect(
-    clippy::result_large_err,
-    reason = "At this point we know what Diagnostic to generate."
-)]
 pub fn add_json_definitions(
     registry: &mut DefinitionRegistry<Partial>,
     structs: Vec<SchemaJsonDefinition>,
-) -> Result<(), Diagnostic> {
+) -> Result<(), Diagnostics> {
+    let mut diagnostics = Diagnostics::new();
+
     for struct_ in structs {
         let mut struct_def = Json::new(
             struct_.name,
@@ -212,6 +210,10 @@ pub fn add_json_definitions(
         );
 
         for field in struct_.fields {
+            let field_name = field.name.clone();
+            let field_source = Arc::clone(&field.source_info);
+            let field_span = field.span;
+
             let res = struct_def.add_field(JsonField {
                 index: field.index,
                 name: field.name.clone().into(),
@@ -222,15 +224,15 @@ pub fn add_json_definitions(
                 span: field.span,
             });
 
-            if let Err(_already_exists) = res {
-                return Err(Diagnostic {
+            if res.is_err() {
+                diagnostics.push(Diagnostic {
                     message: format!(
                         "JSON definition {} has multiple fields named {}",
-                        struct_def.name, field.name
+                        struct_def.name, field_name
                     ),
                     severity: miette::Severity::Error,
-                    source_info: field.source_info,
-                    span: field.span,
+                    source_info: field_source,
+                    span: field_span,
                     help: None,
                     label: None,
                     related: vec![],
@@ -241,5 +243,9 @@ pub fn add_json_definitions(
         registry.insert(Definition::Json(struct_def));
     }
 
-    Ok(())
+    if diagnostics.is_empty() {
+        Ok(())
+    } else {
+        Err(diagnostics)
+    }
 }

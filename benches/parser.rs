@@ -8,17 +8,16 @@
 use criterion::{Criterion, criterion_group, criterion_main};
 use packet_generator::{
     intermediate::DefinitionRegistry,
-    kdl_parser::{ParserOpts, ParsingError, ParsingWarnings, UnparsedKdl},
+    kdl_parser::{Diagnostics, ParseError, Parser},
 };
 
-use std::path::PathBuf;
-use vfs::{InMemoryFS, Vfs};
+use vfs::{InMemoryFS, Vfs, VfsPathBuf};
 
 fn parse_files(
-    unparsed_kdls: &[UnparsedKdl<'_, InMemoryFS>],
-    parser_opts: &ParserOpts<InMemoryFS>,
-) -> Result<(DefinitionRegistry, ParsingWarnings), ParsingError> {
-    let res = packet_generator::parse_kdl(unparsed_kdls, parser_opts);
+    path: &VfsPathBuf<InMemoryFS>,
+    parser: &Parser<InMemoryFS>,
+) -> Result<(DefinitionRegistry, Diagnostics), ParseError> {
+    let res = packet_generator::parse_kdl([path.as_path_ref()], parser);
 
     assert!(
         res.is_ok(),
@@ -45,22 +44,22 @@ fn add_all_paths(prefix: &str, directory: &str, fs: &mut InMemoryFS) {
     }
 }
 
-fn build_stresstest_input() -> (&'static str, PathBuf, ParserOpts<InMemoryFS>) {
+fn build_stresstest_input() -> (VfsPathBuf<InMemoryFS>, Parser<InMemoryFS>) {
     let mut fs = InMemoryFS::new();
-
-    let main_content = include_str!("../tests/defs/main.kdl");
 
     add_all_paths("tests/defs", "", &mut fs);
 
-    let opts = ParserOpts::new(fs);
+    let parser = Parser::new(fs);
+    let path = parser
+        .vfs()
+        .normalize_path("main.kdl")
+        .expect("we control files");
 
-    (main_content, PathBuf::from("main.kdl"), opts)
+    (path, parser)
 }
 
-fn build_gamefrontier_input() -> (&'static str, PathBuf, ParserOpts<InMemoryFS>) {
+fn build_gamefrontier_input() -> (VfsPathBuf<InMemoryFS>, Parser<InMemoryFS>) {
     let mut fs = InMemoryFS::new();
-
-    let main_content = include_str!("../assets/all.kdl");
 
     add_all_paths("assets", "mst", &mut fs);
     add_all_paths("assets", "net", &mut fs);
@@ -68,46 +67,38 @@ fn build_gamefrontier_input() -> (&'static str, PathBuf, ParserOpts<InMemoryFS>)
     let vfs_path = fs.normalize_path("all.kdl").expect("we control files");
 
     // SAFETY: It's a benchmark.
-    let _file = fs.add_file(&vfs_path.as_path_ref(), main_content);
+    let _file = fs.add_file(&vfs_path.as_path_ref(), include_str!("../assets/all.kdl"));
 
-    let opts = ParserOpts::new(fs);
+    let parser = Parser::new(fs);
+    let path = parser
+        .vfs()
+        .normalize_path("all.kdl")
+        .expect("we control files");
 
-    (main_content, PathBuf::from("all.kdl"), opts)
+    (path, parser)
 }
 
 fn criterion_benchmark(c: &mut Criterion) {
     let mut group = c.benchmark_group("parsing");
 
     {
-        let (main_content, path, opts) = build_stresstest_input();
-        let path = opts
-            .vfs()
-            .normalize_path(path)
-            .expect("We control the files");
+        let (path, parser) = build_stresstest_input();
         group.bench_with_input(
             criterion::BenchmarkId::from_parameter("stress-test files"),
-            &(main_content, path, &opts),
-            |b, input| {
-                let unparsed_kdl = UnparsedKdl::new(input.1.as_path_ref());
-                let files = &[unparsed_kdl];
-                b.iter_with_large_drop(|| parse_files(files, input.2));
+            &(path, parser),
+            |b, (path, parser)| {
+                b.iter_with_large_drop(|| parse_files(path, parser));
             },
         );
     }
 
     {
-        let (main_content, path, opts) = build_gamefrontier_input();
-        let path = opts
-            .vfs()
-            .normalize_path(path)
-            .expect("We control the files");
+        let (path, parser) = build_gamefrontier_input();
         group.bench_with_input(
             criterion::BenchmarkId::from_parameter("Brave Frontier files"),
-            &(main_content, path, &opts),
-            |b, input| {
-                let unparsed_kdl = UnparsedKdl::new(input.1.as_path_ref());
-                let files = &[unparsed_kdl];
-                b.iter_with_large_drop(|| parse_files(files, input.2));
+            &(path, parser),
+            |b, (path, parser)| {
+                b.iter_with_large_drop(|| parse_files(path, parser));
             },
         );
     }

@@ -1,20 +1,17 @@
-use std::{borrow::Cow, collections::HashSet, hash::Hash, sync::Arc};
+use std::{borrow::Cow, sync::Arc};
 
 use kdl::{KdlDocument, KdlNode};
 use miette::Severity;
 
 use crate::kdl_parser::{
-    Diagnostic, ParserOpts, ParsingError, ParsingWarnings, SourceInfo,
+    Diagnostic, ParsingError, SourceInfo,
     schema::{EnumDefinition, RawDocument},
 };
 
-use vfs::{Vfs, VfsPathBuf, VfsPathRef, megabytes};
-
 pub mod enum_parser;
 pub mod json_parser;
+mod parse;
 pub mod type_parser;
-
-pub const MAX_FILE_SIZE: usize = megabytes(512);
 
 /// Used when including other files.
 const IMPORT_NODE_NAME: &str = "import";
@@ -352,27 +349,6 @@ impl KdlNodeUtilsExt for KdlNode {
     }
 }
 
-pub struct UnparsedKdl<'a, V>
-where
-    V: Vfs,
-{
-    path: VfsPathRef<'a, V>,
-}
-
-impl<'a, V: Vfs> UnparsedKdl<'a, V> {
-    #[must_use]
-    pub const fn new(path: VfsPathRef<'a, V>) -> Self {
-        Self { path }
-    }
-
-    #[must_use]
-    pub fn new_owned(path: &'a VfsPathBuf<V>) -> Self {
-        Self {
-            path: path.as_path_ref(),
-        }
-    }
-}
-
 fn parse_all_definitions(
     raw_document: &mut RawDocument,
     definitions: &[KdlNode],
@@ -428,14 +404,21 @@ fn parse_all_definitions(
                 }
             }
 
-            HTTP_DEFINITION_NAME | XML_DEFINITION_NAME | PLIST_DEFINITION_NAME => {}
+            node @ (HTTP_DEFINITION_NAME | XML_DEFINITION_NAME | PLIST_DEFINITION_NAME) => {
+                all_diagnostics.push(Diagnostic {
+                    message: format!("node `{node}` is not supported yet"),
+                    severity: Severity::Warning,
+                    source_info: Arc::clone(source_info),
+                    span: definition.span(),
+                    help: None,
+                    label: None,
+                    related: vec![],
+                });
+            }
 
-            // Ignore the "import" node.
-            #[expect(
-                clippy::match_same_arms,
-                reason = "ignore the `import` node since it is not a definition"
-            )]
-            IMPORT_NODE_NAME => {}
+            IMPORT_NODE_NAME => {
+                // Ignore the "import" node since it is not a definition.
+            }
 
             other => {
                 all_diagnostics.push(Diagnostic {
@@ -452,244 +435,4 @@ fn parse_all_definitions(
     }
 
     Ok(all_diagnostics)
-}
-
-fn extract_unvisited_filepaths<'a, V, N>(
-    nodes: N,
-    callee_source_info: &'a Arc<SourceInfo>,
-    visited_documents: &HashSet<VfsPathBuf<V>>,
-    current_directory: Option<VfsPathRef<'_, V>>,
-    warnings: &mut Vec<Diagnostic>,
-    vfs: &V,
-) -> Result<Vec<VfsPathBuf<V>>, ParsingError>
-where
-    V: Vfs,
-    V::Root: Eq + Hash,
-    N: IntoIterator<Item = &'a KdlNode>,
-{
-    nodes
-        .into_iter()
-        .filter_map(|node| {
-            if node.name().value() != IMPORT_NODE_NAME {
-                return None;
-            }
-
-            let unexplored_paths = node
-                .extract_argument_string(
-                    0,
-                    ErrorContext {
-                        source_info: Arc::clone(callee_source_info),
-                        context: "document definition".into(),
-                        not_found_help: Some("".into()),
-                        wrong_type_help: Some("".into()),
-                    },
-                )
-                .and_then(|path| {
-                    let path = match current_directory {
-                        Some(x) => x.join(path, vfs)?,
-                        None => vfs.normalize_path(path)?
-                    };
-
-                    Ok(path)
-                });
-
-            match unexplored_paths {
-                Ok(canonical_path)
-                    if visited_documents.contains(&canonical_path) =>
-                {
-                    let cyclic_path = canonical_path.display();
-                    let source_path = callee_source_info.name.clone();
-
-                    warnings.push(Diagnostic {
-                        message: format!("cycle detected when reading \"{cyclic_path}\""),
-                        severity: Severity::Warning,
-                        source_info: Arc::clone(callee_source_info),
-                        span: node.span(),
-                        help: Some(format!("{cyclic_path} imports\n-> {source_path}, which imports\n--> {cyclic_path} and so on...\nThe parser will parse \"{cyclic_path}\" once, however keep in mind that this cycle implies that the definitions _may_ have cycles between datatypes.")),
-                        label: Some("this file imports the current one".to_owned()),
-                        related: vec![
-                            Diagnostic {
-                                message: "break the cycle between `import`s".to_owned(),
-                                severity: Severity::Advice,
-                                source_info: Arc::clone(callee_source_info),
-                                span: node.span(),
-                                help: None,
-                                label: None,
-                                related: vec![],
-                            },
-                        ]
-                    });
-
-                    None
-                }
-
-                _ => Some(unexplored_paths),
-            }
-        })
-        .collect()
-}
-
-struct ParseSingleDocumentResult {
-    document: RawDocument,
-    warnings: ParsingWarnings,
-}
-
-fn parse_single_document<V: Vfs>(
-    document: &UnparsedKdl<'_, V>,
-    previously_visited_documents: &mut HashSet<VfsPathBuf<V>>,
-    opts: &ParserOpts<V>,
-) -> Result<ParseSingleDocumentResult, ParsingError>
-where
-    V::Root: Eq + Hash,
-{
-    let vfs = &opts.vfs;
-
-    let content = vfs.read_file_to_string(&document.path, MAX_FILE_SIZE)?;
-
-    let kdl_document = KdlDocument::parse_v2(&content)?;
-
-    let source_info = Arc::new(SourceInfo::new(
-        document.path.root_qualified_to_string_lossy(),
-        &content,
-    ));
-
-    let mut erroring_diagnostics = vec![];
-
-    let mut non_erroring_diagnostics = vec![];
-
-    let mut raw_document = RawDocument {
-        json_definitions: vec![],
-        http_definitions: vec![],
-        enum_definitions: vec![],
-    };
-
-    let children = kdl_document.nodes();
-
-    if children.is_empty() {
-        non_erroring_diagnostics.push(Diagnostic {
-            message: "the file is empty".to_owned(),
-            severity: Severity::Warning,
-            source_info: Arc::clone(&source_info),
-            span: kdl_document.span(),
-            help: Some("add some definitions".to_owned()),
-            label: None,
-            related: vec![],
-        });
-
-        return Ok(ParseSingleDocumentResult {
-            document: raw_document,
-            warnings: ParsingWarnings {
-                source_info: Arc::clone(&source_info),
-                diagnostics: non_erroring_diagnostics,
-            },
-        });
-    }
-
-    let current_directory = document.path.parent();
-
-    let unvisited_includes = extract_unvisited_filepaths(
-        children,
-        &source_info,
-        previously_visited_documents,
-        current_directory,
-        &mut non_erroring_diagnostics,
-        vfs,
-    )?;
-
-    for canonical_path in unvisited_includes {
-        let other_document = UnparsedKdl::new(canonical_path.as_path_ref());
-
-        // Prevent double-inclusion from parsing twice. That is, this:
-        //
-        // ```kdl
-        // import "foo.kdl"
-        // import "foo.kdl"
-        // ```
-        //
-        // Should read `foo.kdl` once.
-        if !previously_visited_documents.insert(canonical_path.clone()) {
-            continue;
-        }
-
-        let ParseSingleDocumentResult {
-            document: other_root,
-            warnings: other_warnings,
-        } = parse_single_document(&other_document, previously_visited_documents, opts)?;
-
-        raw_document.extend(other_root);
-        non_erroring_diagnostics.extend(other_warnings.diagnostics);
-    }
-
-    {
-        let diagnostics = parse_all_definitions(&mut raw_document, children, &source_info)?;
-        erroring_diagnostics.extend(diagnostics);
-    }
-
-    if erroring_diagnostics.is_empty() {
-        Ok(ParseSingleDocumentResult {
-            document: raw_document,
-            warnings: ParsingWarnings {
-                source_info,
-                diagnostics: non_erroring_diagnostics,
-            },
-        })
-    } else {
-        Err(ParsingError::Diagnostics {
-            source_info,
-            diagnostics: erroring_diagnostics,
-        })
-    }
-}
-
-/// Parses one or more `document` (as string) to obtain [`RawDocument`] that can
-/// be inspected for further analysis.
-///
-/// The [`RawDocument`] can be later converted to a
-/// [`Document`](super::Document) used for generating the IR by calling
-/// the [`RawDocument::finalize`] method.
-///
-/// # Errors
-///
-/// Returns `Err` with [`ParsingError`] if there were any errors when parsing
-/// the file.
-pub fn raw_parse_kdl<V: Vfs>(
-    kdl_documents: &[UnparsedKdl<'_, V>],
-    opts: &ParserOpts<V>,
-) -> Result<(RawDocument, ParsingWarnings), ParsingError>
-where
-    V::Root: Eq + Hash,
-{
-    let mut documents_iter = kdl_documents.iter();
-
-    if let Some(document) = documents_iter.next() {
-        let mut visited_paths = HashSet::<VfsPathBuf<V>>::new();
-
-        let owned_path = document.path.to_owned();
-        visited_paths.insert(owned_path);
-
-        let ParseSingleDocumentResult {
-            mut document,
-            mut warnings,
-        } = parse_single_document(document, &mut visited_paths, opts)?;
-
-        for other_unparsed_document in documents_iter {
-            let other_document_path = other_unparsed_document.path.to_owned();
-
-            if visited_paths.insert(other_document_path) {
-                // The file was not visited, so we add it.
-
-                let ParseSingleDocumentResult {
-                    document: other_document,
-                    warnings: other_warnings,
-                } = parse_single_document(other_unparsed_document, &mut visited_paths, opts)?;
-
-                document.extend(other_document);
-                warnings.diagnostics.extend(other_warnings.diagnostics);
-            }
-        }
-
-        Ok((document, warnings))
-    } else {
-        Err(ParsingError::NoDocumentProvided)
-    }
 }

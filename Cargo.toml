@@ -18,7 +18,12 @@ thiserror = "2.0.17"
 glob = "0.3.0"
 globset = "0.4"
 proptest = "1.11.0"
+rayon = "1.11.0"
 vfs = { path = "vfs" }
+
+[features]
+default = ["parallel"]
+parallel = ["dep:rayon"]
 
 [dependencies]
 atomicow = { workspace = true }
@@ -29,6 +34,7 @@ winnow = { version = "0.7.14", features = ["simd"] }
 stringcase = "0.4.0"
 petgraph = "0.8.3"
 kdl = "6.5.0"
+rayon = { workspace = true, optional = true }
 vfs = { workspace = true }
 
 [dev-dependencies]

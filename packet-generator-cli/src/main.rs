@@ -8,10 +8,10 @@ use std::{env::current_dir, path::PathBuf};
 
 use miette::{Context, IntoDiagnostic, miette};
 use packet_generator::generators::write_sources;
-use packet_generator::kdl_parser::UnparsedKdl;
+use packet_generator::kdl_parser::{Diagnostics, Document, Parser, RawParse};
 use packet_generator::{
     generators::{self, Generator, cpp::CxxGenerator},
-    kdl_parser::ParserOpts,
+    intermediate::DefinitionRegistry,
 };
 use vfs::{DiskFS, DiskFSRoot, Vfs};
 
@@ -20,6 +20,34 @@ use packet_generator_cli::read_all_kdls_from_directory;
 use crate::cli::CxxSerializer;
 
 mod cli;
+
+fn finalize_raw(raw: RawParse) -> Result<(Document, Diagnostics), miette::Report> {
+    match raw {
+        RawParse::Done { .. } => match raw.finalize() {
+            Ok(result) => Ok(result),
+            Err(error) => {
+                error.diagnostics.print();
+                Err(miette!("schema validation failed"))
+            }
+        },
+
+        RawParse::Fatal(diagnostics) => {
+            diagnostics.print();
+
+            Err(miette!("failed to parse schema"))
+        }
+    }
+}
+
+fn into_definitions(document: Document) -> Result<DefinitionRegistry, miette::Report> {
+    match document.into_registry() {
+        Ok(definitions) => Ok(definitions),
+        Err(error) => {
+            error.diagnostics.print();
+            Err(miette!("could not build the definition registry"))
+        }
+    }
+}
 
 fn main() -> Result<(), miette::Report> {
     let args = cli::parse_args();
@@ -38,24 +66,19 @@ fn main() -> Result<(), miette::Report> {
 
     let parser_opts = {
         let vfs = DiskFS::new(roots).into_diagnostic()?;
-        ParserOpts::new(vfs)
+        Parser::new(vfs)
     };
 
     match args.command {
         cli::Command::DumpRepresentation { input } => {
             let path = parser_opts.vfs().normalize_path(input).into_diagnostic()?;
-            let unparsed_document = UnparsedKdl::new(path.as_path_ref());
 
-            let (doc, warnings) =
-                packet_generator::kdl_parser::raw_parse_kdl(&[unparsed_document], &parser_opts)?;
+            let raw_parse = parser_opts.parse([path.as_path_ref()]);
 
-            warnings.print_warnings_if_any();
+            let (doc, diagnostics) = finalize_raw(raw_parse)?;
+            diagnostics.print();
 
-            println!("Parser: {:#?}", doc);
-
-            let doc = doc.finalize()?;
-
-            let definitions = packet_generator::kdl_parser::document_to_definitions(doc)?;
+            let definitions = into_definitions(doc)?;
 
             println!("Registry: {:#?}", definitions);
         }
@@ -76,18 +99,16 @@ fn main() -> Result<(), miette::Report> {
 
             let disk_path = PathBuf::from(&input);
 
-            let (doc, warnings) = if disk_path.is_dir() {
+            let raw_parse = if disk_path.is_dir() {
                 read_all_kdls_from_directory("cwd", Some(path.as_path_ref()), &parser_opts)?
             } else {
-                let unparsed_document = UnparsedKdl::new(path.as_path_ref());
-                packet_generator::kdl_parser::raw_parse_kdl(&[unparsed_document], &parser_opts)?
+                parser_opts.parse([path.as_path_ref()])
             };
 
-            warnings.print_warnings_if_any();
+            let (doc, diagnostics) = finalize_raw(raw_parse)?;
+            diagnostics.print();
 
-            let doc = doc.finalize()?;
-
-            let definitions = packet_generator::kdl_parser::document_to_definitions(doc)?;
+            let definitions = into_definitions(doc)?;
 
             let generator = match language {
                 cli::ProgrammingLanguage::Cxx(options) => {

@@ -15,7 +15,7 @@ use packet_generator::{
         write_sources,
     },
     intermediate::DefinitionRegistry,
-    kdl_parser::{ParserOpts, ParsingWarnings, UnparsedKdl},
+    kdl_parser::{Diagnostics, Parser},
 };
 
 use stringcase::Caser;
@@ -23,20 +23,23 @@ use vfs::{DiskFS, DiskFSRoot, Vfs};
 
 const PROJECT_DIR: &str = env!("CARGO_MANIFEST_DIR");
 
-fn setup_e2e_registry(main_file: PathBuf) -> (DefinitionRegistry, ParsingWarnings) {
-    let parser_opts = {
+fn setup_e2e_registry(main_file: PathBuf) -> (DefinitionRegistry, Diagnostics) {
+    let parser = {
         let cwd = current_dir().expect("Can read CWD");
         let root = DiskFSRoot::new("default", &cwd).expect("The root is wellformed");
         let vfs = DiskFS::new([root]).expect("can build vfs");
-        ParserOpts::new(vfs)
+        Parser::new(vfs)
     };
-    let path = parser_opts
+    let path = parser
         .vfs()
         .normalize_path(main_file)
         .expect("We control the test");
-    let unparsed_kdl = UnparsedKdl::new(path.as_path_ref());
-    packet_generator::parse_kdl(&[unparsed_kdl], &parser_opts)
-        .map_err(miette::Report::from)
+
+    packet_generator::parse_kdl([path.as_path_ref()], &parser)
+        .map_err(|error| {
+            error.diagnostics.print();
+            miette::Report::new(error)
+        })
         .expect("we control the files")
 }
 

@@ -130,7 +130,8 @@ fn get_glz_mapper(
             todo!("Fixed-length string arrays are not implemented.");
         }
 
-        // NOTE(arves) => For custom encoding one should override the specific concepts
+        // NOTE(arves) => For custom encoding one should override the specific
+        // concepts
         _ => Ok(format!("&T::{name}")),
     }
 }

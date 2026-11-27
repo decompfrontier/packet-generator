@@ -6,9 +6,9 @@ mod validator;
 
 use miette::SourceSpan;
 
-use crate::kdl_parser::{Diagnostic, Document, SourceInfo};
+use crate::kdl_parser::{Diagnostics, Document, SourceInfo};
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct RawDocument {
     pub json_definitions: Vec<JsonDefinition>,
 
@@ -26,9 +26,8 @@ impl RawDocument {
     ///
     /// Returns `Err` if after this post-processing the [`Document`] is still
     /// not valid.
-    #[expect(clippy::result_large_err, reason = "A Diagnostic is huge.")]
-    pub const fn finalize(self) -> Result<Document, Diagnostic> {
-        validator::validate(self)
+    pub fn finalize(self) -> Result<Document, Diagnostics> {
+        validator::validate(self).map_err(Diagnostics::from)
     }
 
     /// Extends this [`RawDocument`] with another one.
