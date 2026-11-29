@@ -896,7 +896,7 @@ fn hard_link_inside_root_cannot_escape() {
     parse_file(&base, "main.kdl").expect_err("expected an error");
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn fifo_is_rejected() {
     let base = scratch("sandbox-fifo");

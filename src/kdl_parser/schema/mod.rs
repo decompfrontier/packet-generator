@@ -6,9 +6,7 @@ mod validator;
 
 use miette::SourceSpan;
 
-use crate::{
-    kdl_parser::{Diagnostic, Diagnostics, Document, SourceInfo},
-};
+use crate::kdl_parser::{Diagnostic, Diagnostics, Document, SourceInfo};
 
 #[derive(Debug, Default)]
 pub struct RawDocument {
