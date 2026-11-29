@@ -20,7 +20,8 @@ use globset::Glob;
 fn sanitize_root(root: impl AsRef<Path>) -> Result<PathBuf, Error> {
     let root = root.as_ref();
 
-    if root.is_empty() {
+    // MSRV too low for root.is_empty()
+    if root.components().count() < 1 {
         return Err(Error::other("root path is empty"));
     }
 
@@ -208,13 +209,14 @@ impl DiskFS {
         let root_label = root_label.as_ref();
         let root = self.find_root_by_label(root_label)?;
 
-        if let Some(dir) = subdirectory
-            && !Arc::ptr_eq(dir.root_arc(), root)
-        {
-            return Err(Error::other(format!(
-                "subdirectory \"{}\" does not belong to root \"{root_label}\"",
-                dir.display_root_qualified()
-            )));
+        #[expect(clippy::collapsible_if, reason = "Rust 1.87 compatibility.")]
+        if let Some(dir) = subdirectory {
+            if !Arc::ptr_eq(dir.root_arc(), root) {
+                return Err(Error::other(format!(
+                    "subdirectory \"{}\" does not belong to root \"{root_label}\"",
+                    dir.display_root_qualified()
+                )));
+            }
         }
 
         let pattern = pattern

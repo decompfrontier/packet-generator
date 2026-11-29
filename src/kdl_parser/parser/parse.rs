@@ -377,11 +377,11 @@ fn detect_cycles<V: Vfs>(
             };
 
             for import in &file.imports {
-                if let Some(&to) = indices.get(&import.target)
-                    && members.contains(&to)
-                {
-                    site = Some((Arc::clone(&file.source_info), import.span));
-                    break;
+                if let Some(&to) = indices.get(&import.target) {
+                    if members.contains(&to) {
+                        site = Some((Arc::clone(&file.source_info), import.span));
+                        break;
+                    }
                 }
             }
 
