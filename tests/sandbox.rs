@@ -43,7 +43,6 @@ use packet_generator::{
 
 use vfs::{DiskFS, Vfs};
 
-#[cfg(unix)]
 use vfs::DiskFSRoot;
 
 const PROJECT_DIR: &str = env!("CARGO_MANIFEST_DIR");
