@@ -429,7 +429,7 @@ mod tests {
             (0, 0).into(),
         );
 
-        json.add_field(JsonField {
+        assert!(json.add_field(JsonField {
             index: 0,
             name: Arc::clone(&arced_name),
             key: String::new(),
@@ -437,8 +437,7 @@ mod tests {
             optional: false,
             doc: String::new(),
             span: (0, 0).into(),
-        })
-        .unwrap();
+        }));
 
         let mut int_enum = IntEnum::new(TEST_NAME.to_owned(), 0, String::new(), 0);
 

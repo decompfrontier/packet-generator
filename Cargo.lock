@@ -1091,6 +1091,7 @@ dependencies = [
  "atomicow",
  "criterion",
  "glob",
+ "indexmap",
  "itertools 0.15.0",
  "kdl",
  "miette",

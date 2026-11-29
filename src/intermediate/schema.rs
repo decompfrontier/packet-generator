@@ -1,16 +1,13 @@
-use std::{
-    collections::{BTreeSet, HashSet},
-    num::NonZeroUsize,
-    sync::Arc,
-};
+use std::{hash::Hash, num::NonZeroUsize, sync::Arc};
 
+use indexmap::IndexMap;
 use miette::SourceSpan;
 use petgraph::graph::NodeIndex;
 
 use crate::kdl_parser::SourceInfo;
 
-#[derive(Clone, Copy, Debug)]
-pub struct FieldAlreadyExistsError;
+#[derive(Clone, Debug)]
+pub struct FieldAlreadyExistsError {}
 
 /// A weak reference to a [`Definition`]. Can be seen as being equivalent to
 /// [`std::sync::Weak`].
@@ -19,13 +16,13 @@ pub struct FieldAlreadyExistsError;
 /// in the context of a [`DefinitionRegistry`](super::DefinitionRegistry).
 pub type DefinitionRef = NodeIndex;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NumberEncoding {
     String,
     Number,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BoolEncoding {
     String,
     Int,
@@ -50,7 +47,7 @@ impl Definition {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 /// How a [`Definition`] should be (de)serialized, if either in their native
 /// natural state or as a string.
 pub enum DefinitionEncoding {
@@ -66,8 +63,7 @@ pub struct Json {
     /// The name of the JSON definition.
     pub name: Arc<str>,
 
-    fields: BTreeSet<JsonField>,
-    field_names: HashSet<Arc<str>>,
+    fields: IndexMap<Arc<str>, JsonField>,
 
     /// The documentation attached to the JSON definition.
     pub doc: String,
@@ -92,8 +88,7 @@ impl Json {
         Self {
             index,
             name: name.into(),
-            fields: BTreeSet::new(),
-            field_names: HashSet::new(),
+            fields: IndexMap::new(),
             doc,
             source: defined_in_source,
             span: defined_in_span,
@@ -104,26 +99,31 @@ impl Json {
     ///
     /// # Errors
     ///
-    /// Returns a [`FieldAlreadyExistsError`] if the field already exists.
-    pub fn add_field(&mut self, field: JsonField) -> Result<(), FieldAlreadyExistsError> {
-        if !self.field_names.insert(Arc::clone(&field.name)) || !self.fields.insert(field) {
-            return Err(FieldAlreadyExistsError {});
-        }
+    /// Returns `false` if the field already exists.
+    pub fn add_field(&mut self, field: JsonField) -> bool {
+        match self.fields.entry(Arc::clone(&field.name)) {
+            indexmap::map::Entry::Occupied(_) => false,
 
-        Ok(())
+            indexmap::map::Entry::Vacant(entry) => {
+                entry.insert(field);
+
+                true
+            }
+        }
     }
 
     /// Removes a field from the JSON.
     ///
     /// Returns `false` if the field did not exist.
     pub fn remove_field(&mut self, field: &JsonField) -> bool {
-        if self.fields.remove(field) {
-            self.field_names.remove(&field.name);
+        self.fields.shift_remove(&field.name).is_some()
+    }
 
-            true
-        } else {
-            false
-        }
+    /// Removes a field from the JSON.
+    ///
+    /// Returns `false` if the field did not exist.
+    pub fn remove_field_by_name(&mut self, name: impl AsRef<str>) -> bool {
+        self.fields.shift_remove(name.as_ref()).is_some()
     }
 
     /// Returns a reference to a [`JsonField`] named `name` contained inside
@@ -131,7 +131,7 @@ impl Json {
     ///
     /// Returns [`None`] if the field does not exist.
     pub fn find_field_by_name(&self, name: impl AsRef<str>) -> Option<&JsonField> {
-        self.fields.iter().find(|f| *f.name == *name.as_ref())
+        self.fields.get(name.as_ref())
     }
 
     /// Returns an iterator over [`JsonField`]s which is naturally sorted
@@ -144,12 +144,12 @@ impl Json {
     ///
     /// Currently, this is `O(1)`.
     pub fn fields_sorted(&self) -> impl Iterator<Item = &JsonField> {
-        self.fields.iter()
+        self.fields.values()
     }
 
     /// Returns an iterator over [`JsonField`]s with unspecified order.
     pub fn fields_any_order(&self) -> impl Iterator<Item = &JsonField> {
-        self.fields.iter()
+        self.fields.values()
     }
 
     /// Returns the number of [`JsonField`]s present in this [`Json`].
@@ -158,28 +158,77 @@ impl Json {
         self.fields.len()
     }
 
-    /// Applies a transformation to the [`JsonField`]s while still permitting
-    /// read-only access to the current [`Json`].
-    /// This is faster than `clone`-ing the underlying data storage, but
-    /// requires updating both [`Self::fields`] and [`Self::field_names`],
-    /// so it's gated under this method.
-    pub(crate) fn field_filter_map<F, E>(&mut self, mut f: F) -> Result<(), E>
+    /// Applies a transformation `f` to the [`JsonField`]s that does not change
+    /// the relative order of the fields.
+    ///
+    /// # Panic-safety
+    ///
+    /// This method is neither panic-safe nor atomic: if a panic occurs inside
+    /// `f`, then the current [`Json`] will have *partially* transformed fields.
+    ///
+    /// # Errors
+    ///
+    /// Returns all the errors that occurred.
+    pub(crate) fn transform_fields_inplace<F, E>(&mut self, mut f: F) -> Result<(), Vec<E>>
     where
-        F: FnMut(&Self, JsonField) -> Result<Option<JsonField>, E>,
+        F: FnMut(&str, &Arc<SourceInfo>, JsonFieldMutView) -> Result<(), E>,
     {
-        let fields = std::mem::take(&mut self.fields)
-            .into_iter()
-            .filter_map(|field| f(self, field).transpose())
-            .collect::<Result<_, E>>();
+        let Self {
+            name: json_name,
+            source: json_source,
+            ..
+        } = self;
 
-        self.fields = fields?;
+        let mut errors = Vec::with_capacity(self.fields.len());
 
-        self.field_names.clear();
-        for field in &self.fields {
-            self.field_names.insert(Arc::clone(&field.name));
+        for field in self.fields.values_mut() {
+            let view = JsonFieldMutView::from(field);
+
+            if let Err(e) = f(json_name, json_source, view) {
+                errors.push(e);
+            }
         }
 
-        Ok(())
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// Applies a transformation `f` to the [`JsonField`]s that does not change
+    /// the relative order of the fields.
+    ///
+    /// The transformation is applied atomically.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error where `f` failed, but does not modify the
+    /// original fields inside the [`Json`].
+    pub fn transform_fields_atomic<F, E>(&mut self, mut f: F) -> Result<(), E>
+    where
+        F: FnMut(&str, &Arc<SourceInfo>, JsonFieldMutView) -> Result<(), E>,
+    {
+        let Self {
+            name: json_name,
+            source,
+            ..
+        } = self;
+
+        let mut new_fields = self.fields.clone();
+
+        match new_fields.values_mut().try_for_each(|field| {
+            let view = JsonFieldMutView::from(field);
+
+            f(json_name, source, view)
+        }) {
+            Ok(()) => {
+                self.fields = new_fields;
+                Ok(())
+            }
+
+            Err(e) => Err(e),
+        }
     }
 }
 
@@ -192,7 +241,7 @@ impl Json {
 // We don't really care about the other fields.
 // So, if we encounter two JSONs with the same `name`, I guess they should be
 // equal...? But I want sorting by `index` too...
-#[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Ord, Hash)]
 pub struct JsonField {
     pub index: usize,
     pub name: Arc<str>,
@@ -203,15 +252,77 @@ pub struct JsonField {
     pub span: SourceSpan,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// A safe mutable view over a [`JsonField`].
+/// Crucially, it does not allow mutating the index and the name.
+pub struct JsonFieldMutView<'a> {
+    pub index: usize,
+    pub name: &'a str,
+    pub key: &'a mut String,
+    pub type_: &'a mut DataType,
+    pub optional: &'a mut bool,
+    pub doc: &'a mut String,
+    pub span: &'a SourceSpan,
+}
+
+impl<'a> From<&'a mut JsonField> for JsonFieldMutView<'a> {
+    fn from(value: &'a mut JsonField) -> Self {
+        Self {
+            index: value.index,
+            name: &value.name,
+            key: &mut value.key,
+            type_: &mut value.type_,
+            optional: &mut value.optional,
+            doc: &mut value.doc,
+            span: &value.span,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StringEnum {
     pub index: usize,
     pub name: Arc<str>,
     pub doc: String,
-    pub variants: BTreeSet<StringEnumVariant>,
+    variants: IndexMap<Arc<str>, StringEnumVariant>,
 }
 
-#[derive(Clone, Debug, Eq, PartialOrd, Ord)]
+impl StringEnum {
+    #[must_use]
+    pub fn new(name: impl Into<Arc<str>>, index: usize, doc: impl Into<String>) -> Self {
+        Self {
+            index,
+            name: name.into(),
+            doc: doc.into(),
+            variants: IndexMap::new(),
+        }
+    }
+
+    pub fn add_variant(&mut self, field: StringEnumVariant) -> bool {
+        match self.variants.entry(Arc::clone(&field.name)) {
+            indexmap::map::Entry::Occupied(_) => false,
+
+            indexmap::map::Entry::Vacant(entry) => {
+                entry.insert(field);
+                true
+            }
+        }
+    }
+
+    pub fn find_variant_by_name(&self, name: impl AsRef<str>) -> Option<&StringEnumVariant> {
+        self.variants.get(name.as_ref())
+    }
+
+    pub fn sorted_variants(&self) -> impl Iterator<Item = &StringEnumVariant> {
+        self.variants.values()
+    }
+
+    #[must_use]
+    pub fn variant_count(&self) -> usize {
+        self.variants.len()
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialOrd, Ord, PartialEq, Hash)]
 pub struct StringEnumVariant {
     pub index: usize,
     pub name: Arc<str>,
@@ -219,46 +330,35 @@ pub struct StringEnumVariant {
     pub value: String,
 }
 
-impl PartialEq for StringEnumVariant {
-    fn eq(&self, other: &Self) -> bool {
-        self.index == other.index
-    }
+#[expect(dead_code, reason = "May be used later")]
+pub(crate) struct StringEnumVariantMutView<'a> {
+    pub index: usize,
+    pub name: &'a str,
+    pub doc: &'a mut String,
+    pub value: &'a mut String,
 }
 
-impl StringEnum {
-    #[must_use]
-    pub fn new(name: impl Into<Arc<str>>, index: usize, doc: String) -> Self {
+impl<'a> From<&'a mut StringEnumVariant> for StringEnumVariantMutView<'a> {
+    fn from(value: &'a mut StringEnumVariant) -> Self {
         Self {
-            index,
-            name: name.into(),
-            doc,
-            variants: BTreeSet::new(),
+            index: value.index,
+            name: &value.name,
+            doc: &mut value.doc,
+            value: &mut value.value,
         }
     }
-
-    pub fn add_variant(&mut self, field: StringEnumVariant) -> bool {
-        self.variants.insert(field)
-    }
-
-    pub fn find_variant_by_name(&self, name: impl AsRef<str>) -> Option<&StringEnumVariant> {
-        self.variants.iter().find(|v| *v.name == *name.as_ref())
-    }
-
-    pub fn sorted_variants(&self) -> impl Iterator<Item = &StringEnumVariant> {
-        self.variants.iter()
-    }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IntEnum {
     pub index: usize,
     pub name: Arc<str>,
     pub start: i128,
     pub doc: String,
-    pub variants: BTreeSet<IntEnumVariant>,
+    variants: IndexMap<Arc<str>, IntEnumVariant>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IntEnumVariant {
     pub index: usize,
     pub name: Arc<str>,
@@ -266,32 +366,68 @@ pub struct IntEnumVariant {
     pub value: Option<i128>,
 }
 
+#[expect(dead_code, reason = "May be used later")]
+pub(crate) struct IntEnumVariantMutView<'a> {
+    pub index: usize,
+    pub name: &'a str,
+    pub doc: &'a mut String,
+    pub value: &'a mut Option<i128>,
+}
+
+impl<'a> From<&'a mut IntEnumVariant> for IntEnumVariantMutView<'a> {
+    fn from(value: &'a mut IntEnumVariant) -> Self {
+        Self {
+            index: value.index,
+            name: &value.name,
+            doc: &mut value.doc,
+            value: &mut value.value,
+        }
+    }
+}
+
 impl IntEnum {
     #[must_use]
-    pub fn new(name: impl Into<Arc<str>>, index: usize, doc: String, start: i128) -> Self {
+    pub fn new(
+        name: impl Into<Arc<str>>,
+        index: usize,
+        doc: impl Into<String>,
+        start: i128,
+    ) -> Self {
         Self {
             index,
             name: name.into(),
             start,
-            doc,
-            variants: BTreeSet::new(),
+            doc: doc.into(),
+            variants: IndexMap::new(),
         }
     }
 
     pub fn add_variant(&mut self, field: IntEnumVariant) -> bool {
-        self.variants.insert(field)
+        match self.variants.entry(Arc::clone(&field.name)) {
+            indexmap::map::Entry::Occupied(_) => false,
+
+            indexmap::map::Entry::Vacant(entry) => {
+                entry.insert(field);
+                true
+            }
+        }
     }
 
     pub fn find_variant_by_name(&self, name: impl AsRef<str>) -> Option<&IntEnumVariant> {
-        self.variants.iter().find(|v| *v.name == *name.as_ref())
+        self.variants.get(name.as_ref())
     }
 
     pub fn sorted_variants(&self) -> impl Iterator<Item = &IntEnumVariant> {
-        self.variants.iter()
+        self.variants.values()
+    }
+
+    #[must_use]
+    pub fn variant_count(&self) -> usize {
+        self.variants.len()
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ArraySeparator {
     /// Array separated by ','
     ///
@@ -322,7 +458,7 @@ pub enum ArraySeparator {
     Colon,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
 pub enum ArraySize {
     #[default]
     /// Unbounded array size.
@@ -332,7 +468,7 @@ pub enum ArraySize {
     Fixed(NonZeroUsize),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum DataType {
     I32 {
         encoding: NumberEncoding,
@@ -568,7 +704,8 @@ mod tests {
     use std::cmp::Ordering;
 
     #[test]
-    #[ignore = "known issue: StringEnumVariant compares only index for Eq but all fields for Ord"]
+    // #[ignore = "known issue: StringEnumVariant compares only index for Eq but
+    // all fields for Ord"]
     fn string_enum_variant_eq_matches_ord() {
         let a = StringEnumVariant {
             index: 0,

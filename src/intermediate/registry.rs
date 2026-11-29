@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -10,7 +11,7 @@ use petgraph::prelude::*;
 use petgraph::stable_graph::NodeIndices;
 
 use crate::intermediate::registry::sealed::RegistryState;
-use crate::kdl_parser::{Diagnostic, Diagnostics};
+use crate::kdl_parser::{Diagnostic, Diagnostics, SourceInfo};
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum RegistryError {
@@ -69,7 +70,8 @@ fn extract_dependency_from_field(datatype: &DataType) -> Vec<DefinitionRef> {
 )]
 fn resolve_unknown_definitions(
     target_definition: DefinitionRef,
-    json: &Json,
+    json_name: &str,
+    source: &Arc<SourceInfo>,
     field_name: &str,
     field_span: SourceSpan,
     datatype: &mut DataType,
@@ -92,17 +94,17 @@ fn resolve_unknown_definitions(
                 diagnostics.push(Diagnostic {
                     message: format!("could not find definition `{name}`"),
                     severity: miette::Severity::Error,
-                    source_info: Arc::clone(&json.source),
+                    source_info: Arc::clone(source),
                     span: field_span,
                     help: None,
                     label: None,
                     related: vec![Diagnostic {
                         message: format!(
                             "the definition {name} is used inside field `{}::{}`",
-                            json.name, field_name
+                            json_name, field_name
                         ),
                         severity: miette::Severity::Advice,
-                        source_info: Arc::clone(&json.source),
+                        source_info: Arc::clone(source),
                         span: field_span,
                         help: None,
                         label: None,
@@ -115,7 +117,8 @@ fn resolve_unknown_definitions(
         DataType::Array { inner_type, .. } | DataType::StringArray { inner_type, .. } => {
             resolve_unknown_definitions(
                 target_definition,
-                json,
+                json_name,
+                source,
                 field_name,
                 field_span,
                 Arc::make_mut(inner_type),
@@ -128,7 +131,8 @@ fn resolve_unknown_definitions(
         DataType::Map { key, value } => {
             resolve_unknown_definitions(
                 target_definition,
-                json,
+                json_name,
+                source,
                 field_name,
                 field_span,
                 Arc::make_mut(key),
@@ -139,7 +143,8 @@ fn resolve_unknown_definitions(
 
             resolve_unknown_definitions(
                 target_definition,
-                json,
+                json_name,
+                source,
                 field_name,
                 field_span,
                 Arc::make_mut(value),
@@ -317,24 +322,23 @@ impl DefinitionRegistry<Partial> {
                     );
                 };
 
-                if let Err(never) = json.field_filter_map(
-                    |json, mut field| -> Result<_, std::convert::Infallible> {
+                let _infallible = json.transform_fields_inplace(
+                    |json_name, json_source, field| -> Result<(), Infallible> {
                         resolve_unknown_definitions(
                             *myself_definition,
-                            json,
-                            &field.name,
-                            field.span,
-                            &mut field.type_,
+                            json_name,
+                            json_source,
+                            field.name,
+                            *field.span,
+                            field.type_,
                             &self.names,
                             &mut missing_edges,
                             &mut diagnostics,
                         );
 
-                        Ok(Some(field))
+                        Ok(())
                     },
-                ) {
-                    match never {}
-                }
+                );
             }
         }
 
@@ -440,7 +444,7 @@ mod tests {
                 Arc::clone(&source),
                 SourceSpan::from((0, 0)),
             );
-            s.add_field(field).unwrap();
+            assert!(s.add_field(field));
 
             definitions.insert(Definition::Json(s));
         };
@@ -470,7 +474,7 @@ mod tests {
                 source,
                 SourceSpan::from((0, 0)),
             );
-            s.add_field(field).unwrap();
+            assert!(s.add_field(field));
 
             definitions.insert(Definition::Json(s));
         };
@@ -498,21 +502,18 @@ mod tests {
                 SourceSpan::from((0, 0)),
             );
 
-            if json
-                .add_field(JsonField {
-                    index: 0,
-                    name: "value".into(),
-                    key: String::from("value"),
-                    type_: DataType::Unknown {
-                        encoding: DefinitionEncoding::Native,
-                        name: String::from(missing),
-                    },
-                    optional: false,
-                    doc: String::from("some documentation"),
-                    span: SourceSpan::from((0, 0)),
-                })
-                .is_err()
-            {
+            if !json.add_field(JsonField {
+                index: 0,
+                name: "value".into(),
+                key: String::from("value"),
+                type_: DataType::Unknown {
+                    encoding: DefinitionEncoding::Native,
+                    name: String::from(missing),
+                },
+                optional: false,
+                doc: String::from("some documentation"),
+                span: SourceSpan::from((0, 0)),
+            }) {
                 panic!("test fields are unique");
             }
 

@@ -142,7 +142,7 @@ pub fn write_sources(
 }
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, sync::Arc};
+    use std::sync::Arc;
 
     use crate::kdl_parser::SourceInfo;
 
@@ -197,13 +197,7 @@ mod tests {
     fn generator_can_read_int_enum_name() {
         let generator = MockGenerator {};
 
-        let definition = IntEnum {
-            index: 0,
-            name: "Foo".into(),
-            doc: "a".into(),
-            start: 0,
-            variants: BTreeSet::new(),
-        };
+        let definition = IntEnum::new("Foo", 0, "a", 0);
 
         assert_eq!(generator.int_enum_name(&definition).as_ref(), "Foo");
     }
@@ -226,12 +220,7 @@ mod tests {
     fn generator_can_read_string_enum_name() {
         let generator = MockGenerator {};
 
-        let definition = StringEnum {
-            index: 0,
-            name: "Foo".into(),
-            doc: "a".into(),
-            variants: BTreeSet::new(),
-        };
+        let definition = StringEnum::new("Foo", 0, "a");
 
         assert_eq!(generator.string_enum_name(&definition).as_ref(), "Foo");
     }

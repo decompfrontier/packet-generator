@@ -19,7 +19,7 @@ pub const DEFAULT_MAX_FILE_SIZE: usize = vfs::megabytes(128);
 /// A valid KDL document.
 ///
 /// This is the only type that can be converted to the IR, later used by
-/// the generator, by calling [`document_to_definitions`].
+/// the generator, by calling [`Document::into_registry`].
 pub struct Document(RawDocument);
 
 /// Parser configuration and entry point.
@@ -172,7 +172,9 @@ impl Document {
     pub fn into_registry(self) -> Result<DefinitionRegistry, ParseError> {
         let mut registry = DefinitionRegistry::new();
 
-        to_intermediate::add_enum_definitions(&mut registry, self.0.enum_definitions);
+        to_intermediate::add_enum_definitions(&mut registry, self.0.enum_definitions)
+            .map_err(|diagnostics| ParseError { diagnostics })?;
+
         to_intermediate::add_json_definitions(&mut registry, self.0.json_definitions)
             .map_err(|diagnostics| ParseError { diagnostics })?;
 

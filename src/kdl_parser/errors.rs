@@ -11,7 +11,7 @@ use kdl::{KdlDiagnostic, KdlError};
 /// Information about the origin of a KDL document.
 ///
 /// Used for generating correct [`Diagnostic`]s.
-#[derive(Debug, Clone, PartialOrd, Ord, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialOrd, Ord, PartialEq, Eq, Hash)]
 pub struct SourceInfo {
     /// Simple name (relative path) of the source code.
     pub name: String,

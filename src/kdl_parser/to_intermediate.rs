@@ -176,21 +176,35 @@ fn convert_json_datatype(
 pub fn add_enum_definitions(
     registry: &mut DefinitionRegistry<Partial>,
     enums: Vec<EnumDefinition>,
-) {
+) -> Result<(), Diagnostics> {
     use crate::intermediate::schema::{IntEnum, StringEnum};
+
+    let mut diagnostics = Diagnostics::new();
 
     for enum_ in enums {
         match enum_ {
-            EnumDefinition::StringEnum(enum_def) => {
-                let def = Definition::StringEnum(StringEnum::from(enum_def));
-                registry.insert(def);
-            }
+            EnumDefinition::StringEnum(enum_def) => match StringEnum::try_from(enum_def) {
+                Ok(def) => {
+                    registry.insert(Definition::StringEnum(def));
+                }
 
-            EnumDefinition::IntEnum(enum_def) => {
-                let def = Definition::IntEnum(IntEnum::from(enum_def));
-                registry.insert(def);
-            }
+                Err(e) => diagnostics.push(e),
+            },
+
+            EnumDefinition::IntEnum(enum_def) => match IntEnum::try_from(enum_def) {
+                Ok(def) => {
+                    registry.insert(Definition::IntEnum(def));
+                }
+
+                Err(e) => diagnostics.push(e),
+            },
         }
+    }
+
+    if diagnostics.is_empty() {
+        Ok(())
+    } else {
+        Err(diagnostics)
     }
 }
 
@@ -224,7 +238,7 @@ pub fn add_json_definitions(
                 span: field.span,
             });
 
-            if res.is_err() {
+            if !res {
                 diagnostics.push(Diagnostic {
                     message: format!(
                         "JSON definition {} has multiple fields named {}",

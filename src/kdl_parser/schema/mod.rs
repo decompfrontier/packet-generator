@@ -1,12 +1,14 @@
 //! Schema of the KDL files.
 
-use std::{collections::BTreeSet, fmt::Display, num::NonZeroUsize, str::FromStr, sync::Arc};
+use std::{fmt::Display, num::NonZeroUsize, str::FromStr, sync::Arc};
 
 mod validator;
 
 use miette::SourceSpan;
 
-use crate::kdl_parser::{Diagnostics, Document, SourceInfo};
+use crate::{
+    kdl_parser::{Diagnostic, Diagnostics, Document, SourceInfo},
+};
 
 #[derive(Debug, Default)]
 pub struct RawDocument {
@@ -76,30 +78,34 @@ pub struct StringEnumInner {
     pub value: String,
 }
 
-impl From<StringEnumDefinition> for crate::intermediate::schema::StringEnum {
-    fn from(value: StringEnumDefinition) -> Self {
+impl TryFrom<StringEnumDefinition> for crate::intermediate::schema::StringEnum {
+    type Error = Diagnostic;
+
+    fn try_from(value: StringEnumDefinition) -> Result<Self, Self::Error> {
         use crate::intermediate::schema::StringEnumVariant;
 
-        let mut members = BTreeSet::new();
+        let mut ret = Self::new(value.name, value.index, value.doc);
 
-        for variant in value.variants.as_slice() {
+        for variant in value.variants {
             let name: Arc<str> = variant.name.clone().into();
-            let doc = variant.doc.clone();
-            let val = variant.value.clone();
-            members.insert(StringEnumVariant {
+            let doc = variant.doc;
+            let val = variant.value;
+            if !ret.add_variant(StringEnumVariant {
                 name,
                 doc,
                 value: val,
                 index: variant.index,
-            });
+            }) {
+                let diag = Diagnostic::error(
+                    variant.source_info,
+                    variant.span,
+                    format!("found duplicate str-enum variant `{}`", variant.name),
+                );
+                return Err(diag);
+            }
         }
 
-        Self {
-            index: value.index,
-            name: value.name.into(),
-            doc: value.doc,
-            variants: members,
-        }
+        Ok(ret)
     }
 }
 
@@ -134,31 +140,34 @@ pub struct IntEnumInner {
     pub value: Option<i128>,
 }
 
-impl From<IntEnumDefinition> for crate::intermediate::schema::IntEnum {
-    fn from(value: IntEnumDefinition) -> Self {
+impl TryFrom<IntEnumDefinition> for crate::intermediate::schema::IntEnum {
+    type Error = Diagnostic;
+
+    fn try_from(value: IntEnumDefinition) -> Result<Self, Self::Error> {
         use crate::intermediate::schema::IntEnumVariant;
 
-        let mut members = BTreeSet::new();
+        let mut ret = Self::new(value.name, value.index, value.doc, value.start);
 
         for variant in value.variants {
             let name: Arc<str> = variant.name.clone().into();
             let value = variant.value;
             let doc = variant.doc;
-            members.insert(IntEnumVariant {
+            if !ret.add_variant(IntEnumVariant {
                 index: variant.index,
                 name,
                 doc,
                 value,
-            });
+            }) {
+                let diag = Diagnostic::error(
+                    variant.source_info,
+                    variant.span,
+                    format!("found duplicate int-enum variant `{}`", variant.name),
+                );
+                return Err(diag);
+            }
         }
 
-        Self {
-            index: value.index,
-            start: value.start,
-            name: value.name.into(),
-            doc: value.doc,
-            variants: members,
-        }
+        Ok(ret)
     }
 }
 

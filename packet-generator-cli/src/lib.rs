@@ -66,8 +66,7 @@ mod tests {
         let (document, diagnostics) = report.finalize().map_err(miette::Report::new)?;
         diagnostics.print();
 
-        let definitions = document.into_registry()
-            .map_err(miette::Report::new)?;
+        let definitions = document.into_registry().map_err(miette::Report::new)?;
 
         dbg!(&definitions);
 
@@ -93,7 +92,7 @@ mod tests {
 
         assert_eq!(baz.name(), "Baz");
         if let Definition::StringEnum(j) = baz {
-            assert_eq!(j.variants.len(), 1);
+            assert_eq!(j.variant_count(), 1);
             assert_ne!(j.find_variant_by_name("test"), None);
         } else {
             miette::bail!("Baz is not a string enum!");
