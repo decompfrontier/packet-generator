@@ -37,6 +37,45 @@ json Main {
     This is a long documentation comment that spans multiple lines.
     """
 
+    example name="standard" """
+    {
+        "inc2": {},
+        "inc3": {
+            "Inc2": {}
+        },
+        "sea": [1],
+        "a_map": {
+            "123": 123
+        },
+        "a_complex_map": {
+            "123": {
+                "a": [1.1, 2.2]
+            }
+        }
+    }
+    """
+
+    //
+    // example name="with optional string" """
+    // {
+    //     "inc2": {},
+    //     "inc3": {
+    //         "Inc2": {},
+    //     },
+    //     "sea": [1],
+    //     "a_map": {
+    //         "123": 123
+    //     },
+    //     "a_complex_map": {
+    //         "123": {
+    //             "a": "1.1,2.2"
+    //         }
+    //     },
+    //     "a_string": "foo"
+    // }
+    // """
+    //
+
     field included-2 type="Included2" {
         key "inc2"
         doc "An included definition"
@@ -64,7 +103,7 @@ json Main {
         doc "A map from i32 to u64"
     }
 
-    field a-complex-map type="%{i32::str => %{str => [f32::str]::sep(comma)}}" {
+    field a-complex-map type="%{i32::str => %{str => [f32::str]}}" {
         key "a_complex_map"
         doc "A map to a map"
     }

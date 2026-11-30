@@ -125,7 +125,14 @@ fn main() -> Result<(), miette::Report> {
                     let cxx_generator = CxxGenerator::new(
                         json_library,
                         Some(generators::cpp::TestingLibrary::GoogleTest),
-                    );
+                    )
+                    .with_field_order(options.order.into());
+
+                    let cxx_generator = if let Some(namespace) = options.namespace {
+                        cxx_generator.with_namespace(namespace)
+                    } else {
+                        cxx_generator
+                    };
 
                     Box::new(cxx_generator)
                 }
@@ -164,11 +171,16 @@ fn main() -> Result<(), miette::Report> {
 
         cli::Command::Version {} => {
             let version = env!("CARGO_PKG_VERSION");
-            print!("packet-generator v{version} ");
+            print!("packet-generator v{version}");
 
             #[cfg(feature = "mimalloc")]
             {
-                print!("[+mimalloc] ");
+                print!(" [+mimalloc]");
+            }
+
+            #[cfg(feature = "parallel")]
+            {
+                print!(" [+parallel]");
             }
 
             println!();

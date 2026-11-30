@@ -74,6 +74,8 @@ pub struct Json {
     /// The span, related to a [source code](Self::source), where this JSON
     /// is defined.
     pub span: SourceSpan,
+
+    examples: Vec<JsonExample>,
 }
 
 impl Json {
@@ -92,7 +94,20 @@ impl Json {
             doc,
             source: defined_in_source,
             span: defined_in_span,
+            examples: vec![],
         }
+    }
+
+    pub fn add_example(&mut self, example: JsonExample) {
+        self.examples.push(example);
+    }
+
+    pub fn examples_iter(&self) -> impl Iterator<Item = &JsonExample> {
+        self.examples.iter()
+    }
+
+    pub fn examples_iter_mut(&mut self) -> impl Iterator<Item = &mut JsonExample> {
+        self.examples.iter_mut()
     }
 
     /// Adds a field to the JSON.
@@ -230,6 +245,13 @@ impl Json {
             Err(e) => Err(e),
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JsonExample {
+    pub name: Option<String>,
+    pub content: String,
+    pub should_fail: bool,
 }
 
 // TODO(anri): On deriving ParialEq/PartialOrd:

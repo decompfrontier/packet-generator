@@ -405,6 +405,11 @@ impl DefinitionRegistry<Complete> {
     pub fn sorted_definitions(&self) -> Result<Vec<NodeIndex>, petgraph::algo::Cycle<NodeIndex>> {
         toposort(&self.definitions, None)
     }
+
+    #[must_use]
+    pub fn definition_count(&self) -> usize {
+        self.definitions.node_count()
+    }
 }
 
 #[cfg(test)]

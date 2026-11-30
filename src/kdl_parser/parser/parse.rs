@@ -110,6 +110,7 @@ where
 
     /// How many files a wave must contain before spawning rayon work.
     /// Below this, coordination overhead is larger than the parse time.
+    #[cfg(feature = "parallel")]
     const PARALLEL_THRESHOLD: usize = 4;
 
     fn parse_wave_sequential(&self, wave: &[VfsPathBuf<V>]) -> Vec<(VfsPathBuf<V>, ParsedFile<V>)> {

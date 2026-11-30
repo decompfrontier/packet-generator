@@ -1,17 +1,59 @@
 #![expect(dead_code, reason = "The generators are not implemented yet.")]
 
-use std::path::PathBuf;
+use std::{fmt::Display, path::PathBuf, str::FromStr};
 
 use bpaf::{Bpaf, Parser, long};
+use packet_generator::generators::cpp::FieldOrder;
 
-/// The tool can generate bindings for one of the following programming
-/// languages. Make sure to select the one you care about.
+#[derive(Debug, Clone, Default, Bpaf)]
+pub enum CxxFieldOrder {
+    /// Order fields exactly as in the order in the KDLs.
+    #[default]
+    Source,
+
+    /// Order fields aligned to x86-64 SYSV ABI.
+    /// Makes the total struct size smaller in memory.
+    X64,
+}
+
+impl From<CxxFieldOrder> for FieldOrder {
+    fn from(value: CxxFieldOrder) -> Self {
+        match value {
+            CxxFieldOrder::Source => Self::Source,
+            CxxFieldOrder::X64 => Self::Aligned,
+        }
+    }
+}
+
+impl Display for CxxFieldOrder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Source => write!(f, "source"),
+            Self::X64 => write!(f, "x64"),
+        }
+    }
+}
+
+impl FromStr for CxxFieldOrder {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "source" => Ok(Self::Source),
+            "x64" => Ok(Self::X64),
+            _ => Err("expected `source` or `x64`"),
+        }
+    }
+}
+
+/// Which serialization library to use for C++.
 #[derive(Debug, Clone, Bpaf)]
 pub enum CxxSerializer {
     /// Serialize in JSON with Glaze
     Glaze,
 
     /// Serialize in JSON with simdjson
+    #[bpaf(skip)]
     Simdjson,
 }
 
@@ -22,6 +64,27 @@ pub struct CxxOptions {
 
     #[bpaf(external(cxx_serializer))]
     pub serializer: CxxSerializer,
+
+    #[bpaf(
+        long("field-order"),
+        argument("ORDER"),
+        fallback(CxxFieldOrder::Source),
+        help(
+            "\
+How the fields of C++ structs should be ordered, specify either `source` or `x64`.
+
+`source`: the order will follow the exact declaration order inside the KDLs.
+
+`x64`: the C++ generator will re-order the fields from largest to smallest
+(assuming x86-64 SYSV ABI), as to optimize the memory layout of the struct."
+        ),
+        display_fallback
+    )]
+    pub order: CxxFieldOrder,
+
+    /// Generate the files with a specific namespace.
+    #[bpaf(long("namespace"), argument("A::B::C"))]
+    pub namespace: Option<String>,
 }
 
 /// The tool can generate bindings for one of the following programming
@@ -50,6 +113,7 @@ pub enum ProgrammingLanguage {
     Cxx(#[bpaf(external(cxx_options))] CxxOptions),
 
     /// Rust
+    #[bpaf(skip)]
     Rust(#[bpaf(external(rust_options))] RustOptions),
 }
 
@@ -70,15 +134,15 @@ pub enum Command {
     /// Parses a KDL file and generates the boilerplate code for a language.
     #[bpaf(command("generate"))]
     Generate {
-        /// KDL definition file to parse.
+        /// KDL definition file or directory to parse.
         ///
         /// Example: mst/unit.kdl
-        #[bpaf(short, long)]
+        #[bpaf(short, long, argument("PATH"))]
         input: String,
 
         /// The directory where to generate implementations for the definitions
         /// provided in FILENAME.
-        #[bpaf(short, long)]
+        #[bpaf(short, long, argument("DIR"))]
         output_directory: Option<String>,
 
         /// The language for which the tool should generate bindings for.
@@ -134,4 +198,14 @@ pub struct CliArgs {
 
 pub fn parse_args() -> CliArgs {
     cli_args().run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_invariants() {
+        cli_args().check_invariants(false);
+    }
 }

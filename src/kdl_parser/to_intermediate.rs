@@ -254,6 +254,31 @@ pub fn add_json_definitions(
             }
         }
 
+        let example_count = struct_.examples.len();
+
+        for example in struct_.examples {
+            if example_count > 1 && example.name.is_none() {
+                let mut diag = Diagnostic::error(
+                    Arc::clone(&struct_def.source),
+                    example.span,
+                    format!(
+                        "JSON definition {} has multiple examples, but this one is not named",
+                        struct_def.name
+                    ),
+                );
+
+                diag.help = Some(String::from("name the example"));
+
+                diagnostics.push(diag);
+            } else {
+                struct_def.add_example(intermediate::JsonExample {
+                    name: example.name,
+                    content: example.content,
+                    should_fail: example.should_fail,
+                });
+            }
+        }
+
         registry.insert(Definition::Json(struct_def));
     }
 

@@ -50,7 +50,7 @@ fn create_file(path: impl AsRef<Path>, content: &str) {
 }
 
 fn generic_e2e_cxx_glaze_harness(path_entrypoint: PathBuf, test_name: &str) {
-    let glaze_version = std::env::var("GLAZE_VERSION").unwrap_or_else(|_| String::from("v7.2.0"));
+    let glaze_version = std::env::var("GLAZE_VERSION").unwrap_or_else(|_| String::from("v9.1.0"));
 
     let (defs, _) = setup_e2e_registry(path_entrypoint);
 
@@ -96,6 +96,16 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(glaze)
 
+FetchContent_Declare(
+  googletest
+  GIT_REPOSITORY https://github.com/google/googletest/
+  GIT_TAG main
+  GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(googletest)
+
+include(GoogleTest)
+
 if (MSVC)
     set(CMAKE_CXX_FLAGS "${{CMAKE_CXX_FLAGS}} /Zc:__cplusplus /MP /utf-8 /W3 /permissive-")
 else()
@@ -105,10 +115,12 @@ endif()
 add_subdirectory("${{CMAKE_CURRENT_SOURCE_DIR}}/../../assets/runtime/cpp" "${{CMAKE_CURRENT_BINARY_DIR}}/pkgen")
 
 add_executable(${{PROJECT_NAME}}
-    main.cpp
+    main_test.cpp
 )
-target_link_libraries(${{PROJECT_NAME}} PRIVATE glaze::glaze pkgen_cpp)
+target_link_libraries(${{PROJECT_NAME}} PRIVATE glaze::glaze pkgen_cpp GTest::gtest_main)
 target_compile_features(${{PROJECT_NAME}} PUBLIC cxx_std_23)
+gtest_discover_tests(${{PROJECT_NAME}})
+enable_testing()
     "#
         );
 
@@ -168,6 +180,25 @@ int main() {{
         println!("CMake stderr:\n{stderr}");
 
         assert!(cmake_output.status.success());
+    }
+
+    {
+        let ctest_args = &["--test-dir", "build", "--output-on-failure"];
+        let ctest_output = std::process::Command::new("ctest")
+            .current_dir(&generation_basepath)
+            .args(ctest_args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("the OS can spawn CMake process");
+
+        let stdout = str::from_utf8(&ctest_output.stdout).expect("CTest output is UTF-8");
+        let stderr = str::from_utf8(&ctest_output.stderr).expect("CTest error output is UTF-8");
+
+        println!("CTest stdout:\n{stdout}");
+        println!("CTest stderr:\n{stderr}");
+
+        assert!(ctest_output.status.success());
     }
 }
 

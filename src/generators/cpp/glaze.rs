@@ -2,63 +2,10 @@ use itertools::Itertools;
 
 use crate::generators::GenerationError;
 
+use crate::generators::cpp::SymbolTable;
 use crate::intermediate::{DefinitionRegistry, schema::*};
 
 const TAB: &str = "    ";
-
-// #[derive(Debug, Default)]
-// pub struct GlazeAddon {
-//     addons: Vec<Box<dyn Addon<For = Self>>>,
-// }
-//
-// impl WithAddons for GlazeAddon {
-//     fn add_addon<T>(&mut self, addon: T)
-//     where
-//         T: Addon<For = Self> + 'static,
-//         Self: Sized,
-//     {
-//         self.addons.push(Box::new(addon));
-//     }
-// }
-//
-// impl Addon for GlazeAddon {
-//     type For = CxxGenerator;
-//
-//     fn content(
-//         &self,
-//         registry: &DefinitionRegistry,
-//     ) -> Option<Result<AddonOutput<'_>, GenerationError>> {
-//         let generated_sources: Result<Vec<String>, GenerationError> =
-// registry             .all_definitions()
-//             .filter_map(|def| match registry.get(def) {
-//                 Definition::Json(json) => Some(generate_json_cxx(registry,
-// json)),                 _ => None,
-//             })
-//             .collect();
-//
-//         match generated_sources {
-//             Ok(content) => {
-//                 let inner = content.join("\n\n");
-//
-//                 let content = format!(
-//                     "// Auto-generated Glaze definitions
-// #if __has_include(<glaze/glaze.hpp>)
-// #include <pkgen_glaze_helpers.hpp>
-//
-// {inner}
-//
-// #endif // __has_include(<glaze/glaze.hpp>)
-//         "
-//                 );
-//
-//                 Some(Ok(AddonOutput::InsertInCurrent {
-//                     content: content.into(),
-//                 }))
-//             }
-//             Err(e) => Some(Err(e)),
-//         }
-//     }
-// }
 
 const fn get_glz_array_separator(sep: ArraySeparator) -> char {
     match sep {
@@ -76,6 +23,7 @@ fn get_glz_mapper(
     datatype: &DataType,
     _registry: &DefinitionRegistry,
 ) -> Result<String, GenerationError> {
+    // TODO(anri): this function does not work recursively.
     match datatype {
         DataType::I32 {
             encoding: NumberEncoding::String,
@@ -149,15 +97,23 @@ pub(super) const fn postamble() -> &'static str {
 
 pub(super) fn generate_json_cxx(
     registry: &DefinitionRegistry,
+    def: DefinitionRef,
     json: &Json,
+    symbol_table: &SymbolTable,
 ) -> Result<String, GenerationError> {
-    let struct_name = super::struct_format(&json.name);
+    let Some(struct_sym) = symbol_table.query(def) else {
+        unreachable!();
+    };
+
+    let struct_fqn = struct_sym.fqn();
 
     let fields: String = json
         .fields_any_order()
         .map(|field| -> Result<String, GenerationError> {
-            let field_name = super::struct_field_format(&field.name);
-            let mapper = get_glz_mapper(&field_name, &field.type_, registry)?;
+            let Some(field_name) = symbol_table.query_field(def, field.index) else {
+                unreachable!();
+            };
+            let mapper = get_glz_mapper(field_name, &field.type_, registry)?;
             let key: &str = &field.key;
 
             Ok(format!("{TAB}{TAB}\"{key}\", {mapper}"))
@@ -166,8 +122,8 @@ pub(super) fn generate_json_cxx(
 
     let content = format!(
         "template <>
-struct glz::meta<{struct_name}> {{
-{TAB}using T = {struct_name};
+struct glz::meta<{struct_fqn}> {{
+{TAB}using T = {struct_fqn};
 {TAB}static constexpr auto value = object(
 {fields}
 {TAB});

@@ -230,6 +230,16 @@ pub struct JsonDefinition {
     pub hash: Option<String>,
 
     pub fields: Vec<JsonField>,
+
+    pub examples: Vec<JsonExample>,
+}
+
+#[derive(Debug)]
+pub struct JsonExample {
+    pub name: Option<String>,
+    pub content: String,
+    pub should_fail: bool,
+    pub span: SourceSpan,
 }
 
 #[derive(Debug, Clone, Copy)]

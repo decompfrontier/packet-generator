@@ -182,6 +182,20 @@ impl Diagnostic {
             related: vec![],
         }
     }
+
+    #[must_use]
+    pub fn with_help(mut self, message: impl Into<String>) -> Self {
+        self.help = Some(message.into());
+
+        self
+    }
+
+    #[must_use]
+    pub fn with_label(mut self, message: impl Into<String>) -> Self {
+        self.label = Some(message.into());
+
+        self
+    }
 }
 
 /// A collection of diagnostics produced while parsing.
