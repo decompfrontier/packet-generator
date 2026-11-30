@@ -9,17 +9,20 @@ path = "src/main.rs"
 
 
 [dependencies]
-packet-generator = { path = ".." }
+packet-generator = { path = "..", default-features = false }
 bpaf = { workspace = true }
 atomicow = { workspace = true }
 miette = { workspace = true }
 itertools = { workspace = true }
 thiserror = { workspace = true }
+vfs = { workspace = true }
 
-mimalloc = { version = "0.1.37", optional = true }
+mimalloc = { version = "0.1.52", optional = true }
 
 [features]
+default = ["parallel", "mimalloc"]
 mimalloc = ["dep:mimalloc"]
+parallel = ["packet-generator/parallel"]
 
 [lints]
 workspace = true

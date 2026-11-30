@@ -11,25 +11,23 @@ pub mod generators;
 pub mod intermediate;
 pub mod kdl_parser;
 
-pub mod vfs;
+pub use vfs;
 
-use std::path::PathBuf;
+use std::hash::Hash;
 
-use crate::{
-    kdl_parser::{ParserOpts, ParsingError, ParsingWarnings},
-    vfs::Vfs,
-};
+use crate::kdl_parser::{Diagnostics, ParseError, Parser};
 
-/// Parses a KDL file into a registry of definitions that can be used for
+use vfs::{Vfs, VfsPathRef};
+
+/// Parses KDL documents into a registry of definitions that can be used for
 /// generating source code.
 ///
 /// # Example
 ///
 /// ```rust
-/// # use std::path::PathBuf;
-/// use packet_generator::kdl_parser::ParserOpts;
+/// use packet_generator::kdl_parser::Parser;
+/// use packet_generator::vfs::{InMemoryFS, Vfs};
 ///
-/// # fn main() {
 /// let doc = r#"
 ///     json Foo {
 ///         doc "Is a foo!"
@@ -40,33 +38,49 @@ use crate::{
 ///     }
 /// "#;
 ///
-/// let opts = ParserOpts::default();
-/// # let filemap = packet_generator::vfs::InMemoryFS::new();
-/// # let opts = ParserOpts::new(filemap);
+/// let mut filemap = InMemoryFS::new();
+/// let path = filemap.normalize_path("foo.kdl").expect("Path is ok");
+/// filemap
+///     .add_file(&path.as_path_ref(), doc)
+///     .expect("can add file");
 ///
-/// match packet_generator::parse_kdl(doc, &PathBuf::from("foo.kdl"), &opts) {
-///     Ok((registry, _warnings)) => {
+/// let parser = Parser::new(filemap);
+///
+/// match packet_generator::parse_kdl([path.as_path_ref()], &parser) {
+///     Ok((registry, diagnostics)) => {
+///         diagnostics.print();
 ///         println!("{:#?}", registry.find("Foo"));
 ///     }
 ///
-///     Err(e) => println!("Error: {e}"),
+///     Err(error) => error.diagnostics.print(),
 /// }
-/// # }
 /// ```
 ///
 /// # Errors
 ///
-/// Will return `Err` if it was not possible to parse the file in `document`
-/// and its includes.
-/// See [`ParsingError`].
-pub fn parse_kdl<S: AsRef<str>, V: Vfs>(
-    document: S,
-    filepath: &PathBuf,
-    opts: &ParserOpts<V>,
-) -> Result<(intermediate::DefinitionRegistry, ParsingWarnings), ParsingError> {
-    let (raw_document, warnings) = kdl_parser::raw_parse_kdl(document, filepath, opts)?;
+/// Will return `Err` if it was not possible to parse any of the files or
+/// their includes, or if the resulting definitions are invalid.
+/// See [`ParseError`].
+pub fn parse_kdl<'a, V, I>(
+    documents: I,
+    parser: &Parser<V>,
+) -> Result<(intermediate::DefinitionRegistry, Diagnostics), ParseError>
+where
+    V: Vfs,
+    V::Root: Eq + Hash + 'a,
+    I: IntoIterator<Item = VfsPathRef<'a, V>>,
+{
+    let report = parser.parse(documents);
+    let (document, warnings) = report.finalize()?;
 
-    let document = raw_document.finalize()?;
+    let registry = match document.into_registry() {
+        Ok(registry) => registry,
+        Err(ParseError { mut diagnostics }) => {
+            diagnostics.extend(warnings);
+            diagnostics.sort_and_dedup();
+            return Err(ParseError { diagnostics });
+        }
+    };
 
-    Ok((kdl_parser::document_to_definitions(document)?, warnings))
+    Ok((registry, warnings))
 }

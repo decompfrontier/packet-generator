@@ -1,23 +1,23 @@
 use std::sync::Arc;
 
-use miette::{Severity, SourceSpan};
+use miette::SourceSpan;
 use winnow::{LocatingSlice, Parser};
 
 use crate::kdl_parser::SourceInfo;
-use crate::kdl_parser::parser::type_parser::combinators::Error;
-use crate::kdl_parser::{Diagnostic, ParsingError, schema::IntLikeEncoding};
+use crate::kdl_parser::parser::type_parser::combinators::TypeError;
+use crate::kdl_parser::{Diagnostic, ParsingError, schema::NumberEncoding};
 
 use crate::kdl_parser::schema::DataType;
 
 pub fn generic_parse(
     input: &str,
-    _encoding: Option<IntLikeEncoding>,
+    _encoding: Option<NumberEncoding>,
     source_code: &Arc<SourceInfo>,
     span: SourceSpan,
 ) -> Result<DataType, ParsingError> {
     let input = combinators::Input {
         input: LocatingSlice::new(input),
-        state: combinators::State {},
+        state: combinators::State::new(),
     };
 
     let parsing_res = combinators::parse_datatype.parse(input);
@@ -25,78 +25,140 @@ pub fn generic_parse(
     match parsing_res {
         Ok(datatype) => Ok(datatype),
 
-        Err(e) => {
-            let inner = e.inner();
+        Err(e) => Err(ParsingError::from(convert_error_to_diagnostic(
+            e.into_inner(),
+            source_code,
+            span,
+        ))),
+    }
+}
 
-            let new_span = {
-                // HACK(anri):
-                // We have to append `type="` to get the correct offset :(
-                let base = span.offset() + "type=\"".len();
-                let start = base + e.char_span().start;
-                let end = base + e.char_span().end;
+/// Maps a span that is relative to the *decoded* type string onto the
+/// raw value representation in the source code.
+///
+/// The KDL parser gives us the raw representation of the value (including
+/// its delimiters, e.g. `"..."`, `#"..."#` or `"""..."""`). Winnow gives us
+/// spans relative to the decoded string, so we need to account for the
+/// opening delimiter.
+///
+/// For forms where the mapping is not a simple 1:1 translation (escaped
+/// basic strings and multiline strings), we fall back to highlighting the
+/// whole value. That is always correct, even if it is less precise.
+fn resolve_span(
+    value_span: SourceSpan,
+    source_info: &SourceInfo,
+    relative: Option<SourceSpan>,
+) -> SourceSpan {
+    let Some(relative) = relative else {
+        return value_span;
+    };
 
-                SourceSpan::from(start..end)
-            };
+    // A zero-width span is not useful to the user, so highlight the whole
+    // value instead.
+    if relative.is_empty() {
+        return value_span;
+    }
 
-            Err(ParsingError::from(convert_error_to_diagnostic(
-                inner,
-                source_code.clone(),
-                new_span,
-            )))
+    let Some(raw) = source_info
+        .source_code
+        .get(value_span.offset()..(value_span.offset() + value_span.len()))
+    else {
+        return value_span;
+    };
+
+    // Find where the *content* starts and how long the closing delimiter is.
+    let (content_start, closing_len) = if raw.starts_with("\"\"\"") {
+        // Multiline strings are trimmed and dedented by KDL v2, so decoded
+        // offsets do not line up with the raw source.
+        return value_span;
+    } else if let Some(quote_pos) = raw.find('"') {
+        let Some(hashes) = raw.get(..quote_pos) else {
+            return value_span;
+        };
+        if !hashes.chars().all(|c| c == '#') {
+            return value_span;
+        }
+
+        if hashes.is_empty() {
+            // Basic string. Escapes change the length of the raw source, so
+            // only map when the content has no escapes.
+            let content = raw.get(1..raw.len().saturating_sub(1)).unwrap_or("");
+            if content.contains('\\') {
+                return value_span;
+            }
+
+            (1, 1)
+        } else {
+            // Raw string: content is verbatim, so offsets map 1:1.
+            (hashes.len() + 1, hashes.len() + 1)
+        }
+    } else {
+        // Unquoted value: content is the whole representation.
+        (0, 0)
+    };
+
+    let content_end = raw.len().saturating_sub(closing_len);
+    let start = relative.offset();
+    let end = start.saturating_add(relative.len());
+    if end > content_end {
+        return value_span;
+    }
+
+    SourceSpan::from(
+        (value_span.offset() + content_start + start)..(value_span.offset() + content_start + end),
+    )
+}
+
+fn convert_error_to_diagnostic(
+    error: TypeError,
+    source_code: &Arc<SourceInfo>,
+    value_span: SourceSpan,
+) -> Diagnostic {
+    let TypeError {
+        message,
+        severity,
+        help,
+        span,
+        related,
+    } = error;
+
+    let mut flat = Vec::new();
+    flatten_related(related, &mut flat);
+
+    let message = message.unwrap_or_else(|| String::from("unknown error when parsing type"));
+
+    Diagnostic {
+        message,
+        severity,
+        source_info: Arc::clone(source_code),
+        span: resolve_span(value_span, source_code, span),
+        help,
+        label: None,
+        related: flat
+            .into_iter()
+            .map(|e| convert_error_to_diagnostic(e, &Arc::clone(source_code), value_span))
+            .collect(),
+    }
+}
+
+fn flatten_related(errors: Vec<TypeError>, out: &mut Vec<TypeError>) {
+    for mut error in errors {
+        let nested = std::mem::take(&mut error.related);
+        flatten_related(nested, out);
+        if !error.is_empty() {
+            out.push(error);
         }
     }
 }
 
-fn convert_error_to_diagnostic(
-    error: &Error,
-    source_code: Arc<SourceInfo>,
-    span: SourceSpan,
-) -> Diagnostic {
-    let diagnostics: Vec<_> = error
-        .context
-        .iter()
-        .map(|e| Diagnostic {
-            message: e.message.clone(),
-            severity: e.severity,
-            source_info: source_code.clone(),
-            span,
-            help: e.help.clone(),
-            label: None,
-            related: vec![],
-        })
-        .collect();
-
-    match &error.cause {
-        Some(diag) => Diagnostic {
-            message: diag.message.clone(),
-            source_info: source_code,
-            span,
-            severity: diag.severity,
-            label: None,
-            help: diag.help.clone(),
-            related: diagnostics,
-        },
-
-        None => Diagnostic {
-            message: "unknown error when parsing type".to_owned(),
-            source_info: source_code,
-            span,
-            severity: Severity::Error,
-            label: None,
-            help: None,
-            related: diagnostics,
-        },
-    }
-}
-
-#[allow(dead_code)]
 mod combinators {
     use std::fmt::Display;
     use std::num::NonZeroUsize;
+    use std::ops::Range;
     use std::sync::Arc;
 
     use crate::kdl_parser::schema::{
-        ArraySeparator, ArraySize, BoolEncoding, DataType, IntLikeEncoding, JsonEncoding,
+        ArraySeparator, ArraySize, BoolEncoding, DataType, DefinitionEncoding, NumberEncoding,
     };
     use miette::SourceSpan;
     use winnow::ascii::{alpha1, alphanumeric1, space0, space1};
@@ -104,116 +166,76 @@ mod combinators {
         alt, cut_err, delimited, not, opt, peek, preceded, separated, separated_pair,
     };
     use winnow::error::{AddContext, FromExternalError, ParserError};
-    use winnow::stream::Stream;
+    use winnow::stream::{Location, Stream};
     use winnow::token::literal;
 
     use winnow::{LocatingSlice, Stateful, prelude::*};
 
+    const MAX_DEPTH: usize = 128;
+
     #[derive(Clone, Debug)]
-    pub struct State {}
+    pub struct State {
+        depth: usize,
+    }
+
+    impl State {
+        pub const fn new() -> Self {
+            Self { depth: 0 }
+        }
+    }
 
     pub type Input<'i> = Stateful<LocatingSlice<&'i str>, State>;
 
     #[derive(Debug, Clone)]
-    pub struct Error {
-        pub cause: Option<MiniDiagnostic>,
-        pub context: Vec<MiniDiagnostic>,
-        pub span: Option<SourceSpan>,
-    }
-
-    impl Display for Error {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            match &self.cause {
-                Some(diag) => {
-                    write!(f, "{}", diag)
-                }
-
-                None => {
-                    write!(f, "unknown error")
-                }
-            }
-        }
-    }
-
-    impl std::error::Error for Error {}
-
-    impl miette::Diagnostic for Error {
-        fn severity(&self) -> Option<miette::Severity> {
-            match &self.cause {
-                Some(diag) => diag.severity(),
-                None => None,
-            }
-        }
-
-        fn help<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
-            match &self.cause {
-                Some(diag) => diag.help(),
-                None => None,
-            }
-        }
-
-        fn related<'a>(
-            &'a self,
-        ) -> Option<Box<dyn Iterator<Item = &'a dyn miette::Diagnostic> + 'a>> {
-            if self.context.is_empty() {
-                None
-            } else {
-                Some(Box::new(
-                    self.context.iter().map(|d| d as &dyn miette::Diagnostic),
-                ))
-            }
-        }
-
-        fn diagnostic_source(&self) -> Option<&dyn miette::Diagnostic> {
-            None
-        }
-    }
-
-    #[derive(Debug, Clone, thiserror::Error)]
-    #[error("{message}")]
-    pub struct MiniDiagnostic {
-        pub message: String,
+    pub struct TypeError {
+        pub message: Option<String>,
         pub severity: miette::Severity,
         pub help: Option<String>,
+        /// Span relative to the decoded type string.
+        pub span: Option<SourceSpan>,
+        /// Diagnostics that give context for this error.
+        pub related: Vec<Self>,
     }
 
-    impl miette::Diagnostic for MiniDiagnostic {
-        fn severity(&self) -> Option<miette::Severity> {
-            Some(self.severity)
-        }
-
-        fn help<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
-            match &self.help {
-                Some(s) => Some(Box::new(s)),
-                None => None,
-            }
-        }
-    }
-
-    impl<I> FromExternalError<I, MiniDiagnostic> for Error {
-        fn from_external_error(_input: &I, e: MiniDiagnostic) -> Self {
+    impl TypeError {
+        #[must_use]
+        pub fn error(message: impl Into<String>) -> Self {
             Self {
-                cause: Some(e),
-                context: vec![],
+                message: Some(message.into()),
+                severity: miette::Severity::Error,
+                help: None,
                 span: None,
+                related: vec![],
             }
         }
-    }
 
-    impl<I> FromExternalError<I, Self> for Error {
-        fn from_external_error(_input: &I, e: Self) -> Self {
-            e
+        #[must_use]
+        pub fn with_help(mut self, help: impl Into<String>) -> Self {
+            self.help = Some(help.into());
+            self
+        }
+
+        #[must_use]
+        pub fn with_span(mut self, span: impl Into<SourceSpan>) -> Self {
+            self.span = Some(span.into());
+            self
+        }
+
+        pub const fn is_empty(&self) -> bool {
+            self.message.is_none() && self.related.is_empty() && self.span.is_none()
         }
     }
 
-    impl<I: Stream + Clone> ParserError<I> for Error {
+    impl<I: Stream + Clone> ParserError<I> for TypeError {
         type Inner = Self;
 
         fn from_input(_input: &I) -> Self {
             Self {
-                cause: None,
-                context: vec![],
+                message: None,
+                severity: miette::Severity::Error,
+                help: None,
                 span: None,
+                related: vec![],
             }
         }
 
@@ -222,32 +244,63 @@ mod combinators {
         }
     }
 
-    impl<I: Stream> AddContext<I, MiniDiagnostic> for Error {
+    impl<I> FromExternalError<I, Self> for TypeError {
+        fn from_external_error(_input: &I, e: Self) -> Self {
+            e
+        }
+    }
+
+    impl<I> FromExternalError<I, Self> for Box<TypeError> {
+        fn from_external_error(_input: &I, e: Self) -> Self {
+            e
+        }
+    }
+
+    impl<I> AddContext<I, Self> for TypeError
+    where
+        I: Stream + Clone + Location,
+    {
         fn add_context(
-            mut self,
-            _input: &I,
-            _token_start: &<I as Stream>::Checkpoint,
-            context: MiniDiagnostic,
+            self,
+            input: &I,
+            token_start: &<I as Stream>::Checkpoint,
+            context: Self,
         ) -> Self {
-            match self.cause {
-                None => {
-                    self.cause = Some(context);
+            // Recover the checkpoint's offset by resetting a cheap clone.
+            let mut at_start = input.clone();
+            at_start.reset(token_start);
+            let start = at_start.current_token_start();
+            let end = input.current_token_start();
 
-                    self
-                }
+            let mut new = context;
 
-                Some(old_cause) => {
-                    self.context.push(old_cause);
+            new.span.get_or_insert_with(|| (start..end).into());
 
-                    self.cause = Some(context);
+            if !self.is_empty() {
+                new.related.push(self);
+            }
+            new
+        }
+    }
 
-                    self
-                }
+    impl Display for TypeError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            if self.is_empty() {
+                write!(f, "unknown error")
+            } else {
+                let Some(ref msg) = self.message else {
+                    unreachable!(
+                        "TypeError `message` is empty, but we checked beforehand that it is not."
+                    );
+                };
+                write!(f, "{}", msg)
             }
         }
     }
 
-    type PResult<T = DataType> = winnow::ModalResult<T, Error>;
+    impl std::error::Error for TypeError {}
+
+    type PResult<T = DataType> = winnow::ModalResult<T, TypeError>;
 
     #[derive(Debug)]
     enum Modifier<'a> {
@@ -258,6 +311,11 @@ mod combinators {
 
         Named {
             name: &'a str,
+
+            #[expect(
+                dead_code,
+                reason = "The map type does not yet use the named parameter"
+            )]
             params: Vec<(&'a str, &'a str)>,
         },
     }
@@ -265,30 +323,32 @@ mod combinators {
     macro_rules! generate_intlike {
         ($fn_name:ident, $type_name:ident, $enum_name:ident) => {
             fn $fn_name(input: &mut Input) -> PResult {
-                preceded(
-                    (stringify!($type_name), not(peek(alpha1))),
-                    cut_err(opt(parse_modifier).try_map(|modifiers| match modifiers {
-                        None => Err(MiniDiagnostic {
-                            message: format!(
-                                "integer-like type `{}` requires an encoding",
-                                stringify!($type_name)
-                            ),
-                            severity: miette::Severity::Error,
-                            help: Some(format!(
-                                "specify either {0}::int or {0}::str",
-                                stringify!($type_name)
-                            )),
-                        }),
+                let (_, span) = (stringify!($type_name), not(peek(alpha1)))
+                    .with_span()
+                    .parse_next(input)?;
+
+                cut_err(opt(parse_modifier).try_map(|modifiers| {
+                    match modifiers {
+                        None => Err(TypeError::error(format!(
+                            "integer-like type `{}` requires an encoding",
+                            stringify!($type_name)
+                        ))
+                        .with_help(format!(
+                            "specify either {0}::int or {0}::str",
+                            stringify!($type_name)
+                        ))
+                        .with_span(span.clone())
+                        .into()),
 
                         Some(modifiers) => {
                             let last_encoding = modifiers
                                 .iter()
-                                .filter_map(|modifier| match modifier {
+                                .filter_map(|(modifier, _span)| match modifier {
                                     Modifier::Unnamed { name: "str", .. } => {
-                                        Some(IntLikeEncoding::String)
+                                        Some(NumberEncoding::String)
                                     }
                                     Modifier::Unnamed { name: "int", .. } => {
-                                        Some(IntLikeEncoding::Int)
+                                        Some(NumberEncoding::Int)
                                     }
                                     _ => None,
                                 })
@@ -296,28 +356,36 @@ mod combinators {
 
                             match last_encoding {
                                 Some(encoding) => Ok(DataType::$enum_name { encoding }),
-                                None => Err(MiniDiagnostic {
-                                    message: format!(
-                                        "no encoding specified when parsing modifiers of type `{}`",
-                                        stringify!($type_name)
-                                    ),
-                                    severity: miette::Severity::Error,
-                                    help: Some(format!(
-                                        "specify one of `{0}::str` or `{0}::int`",
-                                        stringify!($type_name)
-                                    )),
-                                }),
+                                None => Err(TypeError::error(format!(
+                                    "no encoding specified when parsing modifiers of type `{}`",
+                                    stringify!($type_name)
+                                ))
+                                .with_help(format!(
+                                    "specify one of `{0}::str` or `{0}::int`",
+                                    stringify!($type_name)
+                                ))
+                                .with_span(span.clone())
+                                .into()),
                             }
                         }
-                    })),
-                )
+                    }
+                }))
                 .parse_next(input)
             }
         };
     }
 
     pub fn parse_datatype(input: &mut Input) -> PResult {
-        (
+        if input.state.depth >= MAX_DEPTH {
+            return Err(winnow::error::ErrMode::Cut(TypeError::error(format!(
+                "Reached maximum recursive depth ({}) when parsing datatype.",
+                MAX_DEPTH
+            ))));
+        }
+
+        input.state.depth += 1;
+
+        let res = (
             space0,
             alt((
                 parse_map,
@@ -336,7 +404,11 @@ mod combinators {
             )),
         )
             .map(|(_space, v)| v)
-            .parse_next(input)
+            .parse_next(input);
+
+        input.state.depth -= 1;
+
+        res
     }
 
     generate_intlike!(parse_i32, i32, I32);
@@ -356,7 +428,7 @@ mod combinators {
                 Some(modifiers) => {
                     let last_specified_encoding = modifiers
                         .iter()
-                        .filter_map(|modifier| match modifier {
+                        .filter_map(|(modifier, _range)| match modifier {
                             Modifier::Unnamed { name: "str", .. } => Some(BoolEncoding::String),
                             Modifier::Unnamed { name: "int", .. } => Some(BoolEncoding::Int),
                             _ => None,
@@ -401,11 +473,10 @@ mod combinators {
             (match $var:expr, $(($name:ident -> $expected:expr)),+ $(,)*) => {
                 match $var {
                     $(
-                    stringify!($name) => Err(MiniDiagnostic {
-                        message: String::from(concat!("Found legacy Python datatype `", stringify!($name), "`.")),
-                        severity: miette::Severity::Error,
-                        help: Some(String::from(concat!("Replace it with `", stringify!($expected), "`."))),
-                    }),
+                    stringify!($name) => Err(TypeError::error(
+                        concat!("Found legacy Python datatype `", stringify!($name), "`."))
+                        .with_help(concat!("Replace it with `", stringify!($expected), "`."))
+                    ),
                     )+
 
                     _ => Ok(())
@@ -413,7 +484,7 @@ mod combinators {
             };
         }
 
-        fn error_on_python_datatype(custom_str: &str) -> Result<(), MiniDiagnostic> {
+        fn error_on_python_datatype(custom_str: &str) -> Result<(), TypeError> {
             gen_error!(match custom_str,
                 (int -> i32::int),
                 (intstr -> i32::str),
@@ -434,27 +505,28 @@ mod combinators {
             )
         }
 
-        (alphanumeric1, (not(alphanumeric1), opt(parse_modifier)))
+        ((alphanumeric1, (not(alphanumeric1), opt(parse_modifier))).with_span())
             .try_map(
-                |(name, ((), maybe_modifiers))| -> Result<DataType, MiniDiagnostic> {
-                    error_on_python_datatype(name)?;
+                |((name, ((), maybe_modifiers)), span)| -> Result<DataType, TypeError> {
+                    error_on_python_datatype(name).map_err(|e| e.with_span(span.clone()))?;
 
                     let encoding = maybe_modifiers
                         .and_then(|modifiers| {
                             modifiers
                                 .iter()
-                                .filter_map(|modifier| match modifier {
+                                .filter_map(|(modifier, _range)| match modifier {
                                     Modifier::Unnamed { name: "str", .. } => {
-                                        Some(JsonEncoding::String)
+                                        Some(DefinitionEncoding::String)
                                     }
-                                    Modifier::Unnamed { name: "json", .. } => {
-                                        Some(JsonEncoding::Json)
-                                    }
+                                    Modifier::Unnamed {
+                                        name: "json" | "native",
+                                        ..
+                                    } => Some(DefinitionEncoding::Native),
                                     _ => None,
                                 })
                                 .next_back()
                         })
-                        .unwrap_or(JsonEncoding::Json);
+                        .unwrap_or(DefinitionEncoding::Native);
 
                     Ok(DataType::Custom {
                         encoding,
@@ -471,11 +543,12 @@ mod combinators {
                 ("%{", space0),
                 (separated_pair(
                     parse_datatype,
-                    cut_err((space1, literal("=>"), space1).context(MiniDiagnostic {
-                        message: "expected separator ` => ` in map".to_owned(),
-                        severity: miette::Severity::Error,
-                        help: Some("a map is defined as `%{foo => bar}`.".to_owned()),
-                    })),
+                    cut_err(
+                        (space1, literal("=>"), space1).context(
+                            TypeError::error("expected separator ` => ` in map")
+                                .with_help("a map is defined as `%{foo => bar}`."),
+                        ),
+                    ),
                     parse_datatype,
                 ),),
                 (space0, "}"),
@@ -512,39 +585,35 @@ mod combinators {
                     let array_sizes =
                         modifiers
                         .iter()
-                        .filter_map(|modifier| -> Option<Result<_, MiniDiagnostic>> {
+                        .filter_map(|(modifier, span)| -> Option<Result<_, TypeError>> {
 
                             match modifier {
                                 Modifier::Unnamed { name: "size", params } => {
                                     let res =
                                         params
                                         .first()
-                                        .ok_or_else(|| MiniDiagnostic {
-                                            message: "array modifier `size` needs to include the number of elements".to_owned(),
-                                            severity: miette::Severity::Error,
-                                            help: Some("add one of `::size(1)`, `::size(n)`".to_owned()),
-                                        })
+                                        .ok_or_else(|| TypeError::error("array modifier `size` needs to include the number of elements")
+                                            .with_help("add one of `::size(1)`, `::size(42)` or `::size(n)`")
+                                            .with_span(span.clone())
+                                        )
                                         .and_then(|&size| {
                                             if size == "n" {
                                                  Ok(ArraySize::Dynamic)
                                             } else {
                                                 // Try to parse as an integer.
                                                 let n = size.parse::<usize>().map_err(|_e| {
-                                                        MiniDiagnostic {
-                                                            message: format!("unexpected argument value `{size}` in array modifier `size`"),
-                                                            severity: miette::Severity::Error,
-                                                            help: Some("use one of `::size(1)`, `::size(42)` or `::size(n)`".to_owned()),
-                                                        }
+                                                        TypeError::error(format!("unexpected argument value `{size}` in array modifier `size`"))
+                                                            .with_help("use one of `::size(1)`, `::size(42)` or `::size(n)`")
+                                                            .with_span(span.clone())
                                                     })?;
 
                                                 match NonZeroUsize::new(n) {
                                                     Some(v) => Ok(ArraySize::Fixed(v)),
 
-                                                    None => Err(MiniDiagnostic {
-                                                        message: format!("fixed array size `{size}` is <= 0"),
-                                                        severity: (miette::Severity::Error),
-                                                        help: Some("use a strictly positive size such as `::size(42)`".to_owned()),
-                                                    })
+                                                    None => Err(TypeError::error(format!("fixed array size `{size}` is <= 0"))
+                                                        .with_help("use a strictly positive size such as `::size(42)`")
+                                                        .with_span(span.clone())
+                                                    )
                                                 }
                                             }
                                         });
@@ -553,9 +622,12 @@ mod combinators {
                                 }
 
                                 Modifier::Named { name: "size", .. } => {
-                                    Some(Err(MiniDiagnostic { message: "the modifier `size` should be unnamed, not named!".to_owned(),
-                                    severity: miette::Severity::Error,
-                                    help: Some(("use `::size(42)` instead of `::size(foo: 42)`").to_owned()) }))
+                                    Some(Err(TypeError::error("the modifier `size` should be unnamed, not named!")
+                                    .with_help("use `::size(42)` instead of `::size(foo: 42)`")
+                                    .with_span(span.clone())
+                                ))
+
+
                                 }
 
                                 _ => None,
@@ -564,37 +636,36 @@ mod combinators {
                         .collect::<Result<Vec<_>, _>>()?;
 
                     if array_sizes.len() > 1 {
-                        return Err(MiniDiagnostic {
-                            message: ("multiple sizes specified for array").into(),
-                            severity: miette::Severity::Error,
-                            help: Some("please specify only one size between `::size(1)`, `::size(42)`, `::size(n)`".into()),
-                        });
+                        return Err(TypeError::error("multiple sizes specified for array")
+                            .with_help("please specify only one size between `::size(1)`, `::size(42)`, `::size(n)`")
+                        );
                     }
 
                     let array_size = array_sizes.first().copied().unwrap_or_default();
 
-                    let maybe_separators: Result<Vec<_>, _> = modifiers.iter().filter_map(|modifier| -> Option<Result<_, MiniDiagnostic>> {
+                    let maybe_separators: Result<Vec<_>, _> = modifiers.iter().filter_map(|(modifier, span)| -> Option<Result<_, TypeError>> {
+
+                            let missing_separator_help = "add one of `::sep(at)`, `::sep(colon)`, `::sep(pipe)`, `::sep(comma)`";
+
                             match modifier {
                                 Modifier::Unnamed { name: "sep", params } => {
                                     let x =
                                         params
                                         .first()
-                                        .ok_or_else(|| MiniDiagnostic {
-                                            message: "array modifier `sep` needs to include the separator".to_owned(),
-                                            severity: miette::Severity::Error,
-                                            help: Some("add one of `::sep(at)`, `::sep(colon)`, `::sep(comma)`".to_owned()),
-                                        })
+                                        .ok_or_else(|| TypeError::error("array modifier `sep` needs to include the separator")
+                                            .with_help(missing_separator_help)
+                                            .with_span(span.clone())
+                                        )
                                         .and_then(|&sep| {
                                             match sep {
                                                 "at" => Ok(ArraySeparator::At),
                                                 "colon" => Ok(ArraySeparator::Colon),
                                                 "comma" => Ok(ArraySeparator::Comma),
                                                 "pipe" => Ok(ArraySeparator::Pipe),
-                                                _ => Err(MiniDiagnostic {
-                                                    message: format!("unknown separator {sep}"),
-                                                    severity: miette::Severity::Error,
-                                                    help: Some("use one of `::sep(at)`, `::sep(colon)`, `::sep(pipe)`, `::sep(comma)`".to_owned()),
-                                                })
+                                                _ => Err(TypeError::error(format!("unknown separator {sep}"))
+                                                    .with_help(missing_separator_help)
+                                                    .with_span(span.clone())
+                                                )
                                             }
                                         })
                                         .map(|separator| {
@@ -605,9 +676,10 @@ mod combinators {
                                 }
 
                                 Modifier::Named { name: "sep", .. } => {
-                                    Some(Err(MiniDiagnostic { message: "the modifier `sep` should be unnamed, not named!".to_owned(),
-                                    severity: miette::Severity::Error,
-                                    help: Some(("use `::sep(comma)` instead of `::sep(foo: comma)`").to_owned()) }))
+                                    Some(Err(TypeError::error("the modifier `sep` should be unnamed, not named!")
+                                            .with_help("use `::sep(comma)` instead of `::sep(foo: comma)`")
+                                            .with_span(span.clone())
+                                    ))
                                 }
 
                                 _ => None
@@ -617,11 +689,9 @@ mod combinators {
                     let maybe_separators = maybe_separators?;
 
                     if maybe_separators.len() > 1 {
-                        return Err(MiniDiagnostic {
-                            message: ("multiple separators specified for string array").into(),
-                            severity: miette::Severity::Error,
-                            help: Some("please specify only one separator.".into()),
-                        });
+                        return Err(TypeError::error("multiple separators specified for string array")
+                            .with_help("please specify only one separator.")
+                        );
                     }
 
                     Ok(maybe_separators.first().cloned().unwrap_or(PartialArrayType::NormalArray { size: array_size }))
@@ -641,8 +711,10 @@ mod combinators {
             .parse_next(input)
     }
 
-    fn parse_modifier<'a>(input: &mut Input<'a>) -> PResult<Vec<Modifier<'a>>> {
-        fn modifier_unnamed_param<'a>(input: &mut Input<'a>) -> PResult<Modifier<'a>> {
+    fn parse_modifier<'a>(input: &mut Input<'a>) -> PResult<Vec<(Modifier<'a>, Range<usize>)>> {
+        fn modifier_unnamed_param<'a>(
+            input: &mut Input<'a>,
+        ) -> PResult<(Modifier<'a>, Range<usize>)> {
             (
                 alphanumeric1,
                 opt(delimited(
@@ -655,10 +727,13 @@ mod combinators {
                     name,
                     params: params.unwrap_or_else(Vec::new),
                 })
+                .with_span()
                 .parse_next(input)
         }
 
-        fn modifier_named_param<'a>(input: &mut Input<'a>) -> PResult<Modifier<'a>> {
+        fn modifier_named_param<'a>(
+            input: &mut Input<'a>,
+        ) -> PResult<(Modifier<'a>, Range<usize>)> {
             type ParsedKeyValueModifier<'a> = (&'a str, Option<Vec<(&'a str, (), &'a str)>>);
             (
                 alphanumeric1,
@@ -682,6 +757,7 @@ mod combinators {
                         })
                         .unwrap_or_default(),
                 })
+                .with_span()
                 .parse_next(input)
         }
 
@@ -693,33 +769,24 @@ mod combinators {
                     separated(
                         1..,
                         alt((modifier_unnamed_param, modifier_named_param)),
-                        (',', cut_err(space1.context(MiniDiagnostic {
-                            message: "expected modifiers in modifier list to be separated by comma _and_ a space"
-                                .to_owned(),
-                            severity: miette::Severity::Error,
-                            help: Some("like so: {foo, bar}".to_owned()),
-                        }))),
+                        (',', cut_err(space1.context(TypeError::error("expected modifiers in modifier list to be separated by comma _and_ a space")
+                                                     .with_help("like so: {foo, bar}")
+                        ))),
                     ),
                     '}',
                 ),
                 alt((modifier_unnamed_param, modifier_named_param)).map(|x| vec![x]),
             )))
-            .context(MiniDiagnostic {
-                message: "expected modifier or modifier list required after '::' in type definition"
-                    .to_owned(),
-                severity: miette::Severity::Error,
-                help: Some(
-                    "add either a modifier (`::foo`) or a modifier list (`::{foo, bar}`), note that the latter is separated by comma _and_ space"
-                        .to_owned(),
-                ),
-            }),
+            .context(TypeError::error("expected modifier or modifier list required after '::' in type definition")
+                .with_help("add either a modifier (`::foo`) or a modifier list (`::{foo, bar}`), note that the latter is separated by comma _and_ space")
+            ),
         )
         .parse_next(input)
     }
 
     #[cfg(test)]
     mod tests {
-        use crate::kdl_parser::schema::{DataType, IntLikeEncoding};
+        use crate::kdl_parser::schema::{DataType, NumberEncoding};
 
         use super::*;
 
@@ -876,7 +943,7 @@ mod combinators {
             size_or_separator.prop_map(move |extra| format!("[{inner}]{extra}"))
         }
 
-        #[allow(
+        #[expect(
             clippy::needless_pass_by_value,
             reason = "proptest and rustc throw a fit if we use references"
         )]
@@ -908,7 +975,7 @@ mod combinators {
                 println!("{s}");
                 let mut input = Input {
                     input: LocatingSlice::new(&s),
-                    state: State {},
+                    state: State::new(),
                 };
                 let val = parse_datatype(&mut input);
                 println!("{val:#?}");
@@ -922,11 +989,11 @@ mod combinators {
             let s = "i32";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             println!("{val:?}");
-            assert!(val.is_err());
+            val.unwrap_err();
         }
 
         #[test]
@@ -934,13 +1001,13 @@ mod combinators {
             let s = "i32::str";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(
                 val,
                 Ok(DataType::I32 {
-                    encoding: IntLikeEncoding::String
+                    encoding: NumberEncoding::String
                 })
             ));
         }
@@ -950,13 +1017,13 @@ mod combinators {
             let s = "i32::{str, foo}";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(
                 val,
                 Ok(DataType::I32 {
-                    encoding: IntLikeEncoding::String
+                    encoding: NumberEncoding::String
                 })
             ));
         }
@@ -966,13 +1033,13 @@ mod combinators {
             let s = "i32::int";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(
                 val,
                 Ok(DataType::I32 {
-                    encoding: IntLikeEncoding::Int
+                    encoding: NumberEncoding::Int
                 })
             ));
         }
@@ -982,7 +1049,7 @@ mod combinators {
             let s = "[i32]";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(val, Err(..)));
@@ -993,7 +1060,7 @@ mod combinators {
             let s = "[i32::int]";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(val, Ok(DataType::Array { .. })));
@@ -1004,7 +1071,7 @@ mod combinators {
             let s = "[str]::sep(at)";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(
@@ -1021,7 +1088,7 @@ mod combinators {
             let s = "[str]::sep(comma)";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(
@@ -1038,7 +1105,7 @@ mod combinators {
             let s = "[str]::sep(colon)";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(
@@ -1055,7 +1122,7 @@ mod combinators {
             let s = "[i32::int]::size(1)";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(val, Ok(DataType::Array { .. })));
@@ -1066,7 +1133,7 @@ mod combinators {
             let s = "datetime";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(val, Ok(DataType::Datetime)));
@@ -1077,7 +1144,7 @@ mod combinators {
             let s = "datetime-unix";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(val, Ok(DataType::DatetimeUnix)));
@@ -1088,13 +1155,13 @@ mod combinators {
             let s = "Foo";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(
                 val,
                 Ok(DataType::Custom {
-                    encoding: JsonEncoding::Json,
+                    encoding: DefinitionEncoding::Native,
                     ..
                 })
             ));
@@ -1110,14 +1177,14 @@ mod combinators {
             for &v in vals {
                 let mut input = Input {
                     input: LocatingSlice::new(v),
-                    state: State {},
+                    state: State::new(),
                 };
                 let val = parse_datatype(&mut input);
                 assert!(!matches!(val, Ok(DataType::String)));
                 assert!(matches!(
                     val,
                     Ok(DataType::Custom {
-                        encoding: JsonEncoding::Json,
+                        encoding: DefinitionEncoding::Native,
                         ..
                     })
                 ));
@@ -1129,7 +1196,7 @@ mod combinators {
             let s = "%{i32::str => i64::str}";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(val, Ok(DataType::Map { .. })));
@@ -1140,7 +1207,7 @@ mod combinators {
             let s = "%{i32::str => %{i64::str => f32::int}}";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(val, Ok(DataType::Map { .. })));
@@ -1151,7 +1218,7 @@ mod combinators {
             let s = "[[[%{i32::{str} => %{i64::{str, foo(x, y, z)} => f32::{int, bar(x)}}}]::size(1)]::sep(comma)]";
             let mut input = Input {
                 input: LocatingSlice::new(s),
-                state: State {},
+                state: State::new(),
             };
             let val = parse_datatype(&mut input);
             assert!(matches!(val, Ok(DataType::Array { .. })));

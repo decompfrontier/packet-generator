@@ -1,6 +1,7 @@
 #![allow(clippy::expect_used, reason = "Sir, this is a test file")]
 
 use std::{
+    env::current_dir,
     fs::File,
     io::Write,
     path::{Path, PathBuf},
@@ -8,19 +9,37 @@ use std::{
 };
 
 use packet_generator::{
-    generators::{self, Generator, GlazeGenerator, WithAddons, write_sources},
+    generators::{
+        Generator,
+        cpp::{self, CxxGenerator},
+        write_sources,
+    },
     intermediate::DefinitionRegistry,
-    kdl_parser::{ParserOpts, ParsingWarnings},
+    kdl_parser::{Diagnostics, Parser},
 };
+
 use stringcase::Caser;
+use vfs::{DiskFS, DiskFSRoot, Vfs};
 
 const PROJECT_DIR: &str = env!("CARGO_MANIFEST_DIR");
 
-fn setup_e2e_registry(main_file: PathBuf) -> (DefinitionRegistry, ParsingWarnings) {
-    let path = PathBuf::from(PROJECT_DIR).join(main_file);
-    let document = std::fs::read_to_string(&path).expect("this is a test, we control the string");
-    packet_generator::parse_kdl(&document, &path, &ParserOpts::default())
-        .map_err(miette::Report::from)
+fn setup_e2e_registry(main_file: PathBuf) -> (DefinitionRegistry, Diagnostics) {
+    let parser = {
+        let cwd = current_dir().expect("Can read CWD");
+        let root = DiskFSRoot::new("default", &cwd).expect("The root is wellformed");
+        let vfs = DiskFS::new([root]).expect("can build vfs");
+        Parser::new(vfs)
+    };
+    let path = parser
+        .vfs()
+        .normalize_path(main_file)
+        .expect("We control the test");
+
+    packet_generator::parse_kdl([path.as_path_ref()], &parser)
+        .map_err(|error| {
+            error.diagnostics.print();
+            miette::Report::new(error)
+        })
         .expect("we control the files")
 }
 
@@ -31,17 +50,19 @@ fn create_file(path: impl AsRef<Path>, content: &str) {
 }
 
 fn generic_e2e_cxx_glaze_harness(path_entrypoint: PathBuf, test_name: &str) {
-    let glaze_version = std::env::var("GLAZE_VERSION").unwrap_or_else(|_| String::from("v7.2.0"));
+    let glaze_version = std::env::var("GLAZE_VERSION").unwrap_or_else(|_| String::from("v9.1.0"));
 
     let (defs, _) = setup_e2e_registry(path_entrypoint);
 
     let generation_basepath =
         PathBuf::from_iter([PROJECT_DIR, "target", &format!("test-e2e-{test_name}")]);
 
-    let _ = std::fs::create_dir_all(&generation_basepath);
+    let _file = std::fs::create_dir_all(&generation_basepath);
 
-    let mut generator = generators::CxxGenerator::new();
-    generator.add_addon(GlazeGenerator {});
+    let generator = CxxGenerator::new(
+        cpp::JSONLibrary::Glaze,
+        Some(cpp::TestingLibrary::GoogleTest),
+    );
 
     let sources = generator
         .generate(&defs, "main")
@@ -75,6 +96,16 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(glaze)
 
+FetchContent_Declare(
+  googletest
+  GIT_REPOSITORY https://github.com/google/googletest/
+  GIT_TAG main
+  GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(googletest)
+
+include(GoogleTest)
+
 if (MSVC)
     set(CMAKE_CXX_FLAGS "${{CMAKE_CXX_FLAGS}} /Zc:__cplusplus /MP /utf-8 /W3 /permissive-")
 else()
@@ -84,10 +115,12 @@ endif()
 add_subdirectory("${{CMAKE_CURRENT_SOURCE_DIR}}/../../assets/runtime/cpp" "${{CMAKE_CURRENT_BINARY_DIR}}/pkgen")
 
 add_executable(${{PROJECT_NAME}}
-    main.cpp
+    main_test.cpp
 )
-target_link_libraries(${{PROJECT_NAME}} PRIVATE glaze::glaze pkgen_cpp)
+target_link_libraries(${{PROJECT_NAME}} PRIVATE glaze::glaze pkgen_cpp GTest::gtest_main)
 target_compile_features(${{PROJECT_NAME}} PUBLIC cxx_std_23)
+gtest_discover_tests(${{PROJECT_NAME}})
+enable_testing()
     "#
         );
 
@@ -147,6 +180,25 @@ int main() {{
         println!("CMake stderr:\n{stderr}");
 
         assert!(cmake_output.status.success());
+    }
+
+    {
+        let ctest_args = &["--test-dir", "build", "--output-on-failure"];
+        let ctest_output = std::process::Command::new("ctest")
+            .current_dir(&generation_basepath)
+            .args(ctest_args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("the OS can spawn CMake process");
+
+        let stdout = str::from_utf8(&ctest_output.stdout).expect("CTest output is UTF-8");
+        let stderr = str::from_utf8(&ctest_output.stderr).expect("CTest error output is UTF-8");
+
+        println!("CTest stdout:\n{stdout}");
+        println!("CTest stderr:\n{stderr}");
+
+        assert!(ctest_output.status.success());
     }
 }
 

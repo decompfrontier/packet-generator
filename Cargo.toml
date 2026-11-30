@@ -5,30 +5,41 @@ edition = "2024"
 rust-version = "1.87"
 
 [workspace]
-members = ["packet-generator-cli", "tools/*"]
+members = ["packet-generator-cli", "tools/*", "vfs"]
 default-members = ["packet-generator-cli", "."]
 resolver = "3"
 
 [workspace.dependencies]
 miette = { version = "7", features = ["fancy"] } # pretty diagnostics
-bpaf = { version = "0.9.20", features = ["derive"] }
-atomicow = "1.1.0"
-itertools = "0.14.0"
-thiserror = "2.0.17"
-glob = "0.3.0"
+bpaf = { version = "0.9.29", features = ["derive"] }
+atomicow = "1.2.0"
+itertools = "0.15.0"
+thiserror = "2.0.21"
+glob = "0.3.4"
+globset = "0.4"
 proptest = "1.11.0"
+rayon = "1.12.0"
+vfs = { path = "vfs" }
+
+[features]
+default = ["parallel"]
+parallel = ["dep:rayon"]
 
 [dependencies]
 atomicow = { workspace = true }
 miette = { workspace = true }
 itertools = { workspace = true }
 thiserror = { workspace = true }
+
+# Version 1.0 is broken.
 winnow = { version = "0.7.14", features = ["simd"] }
-stringcase = "0.4.0"
-clean-path = "0.2"
+
+stringcase = "1.0.0"
 petgraph = "0.8.3"
 kdl = "6.5.0"
-glob = { workspace = true }
+rayon = { workspace = true, optional = true }
+vfs = { workspace = true }
+indexmap = "2.14.2"
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }
@@ -43,6 +54,9 @@ harness = false
 lto = true
 strip = true
 
+[profile.dev.package."*"]
+opt-level = 3
+
 [profile.bench]
 debug = true
 
@@ -53,48 +67,69 @@ lto = false
 strip = false
 
 # Make proptest a bit faster
-[profile.test.package.proptest]
-opt-level = 3
-
-[profile.test.package.rand_chacha]
+[profile.test.package."*"]
 opt-level = 3
 
 [lints]
 workspace = true
 
 [workspace.lints.clippy]
-unwrap-used = "deny"
-expect-used = "deny"
-expect-fun-call = "deny"
-unwrap-in-result = "forbid"
-unwrap-or-default = "forbid"
-get-unwrap = "forbid"
-missing-errors-doc = "forbid"
-missing-panics-doc = "forbid"
-missing-safety-doc = "forbid"
-explicit-iter-loop = "deny"
-items-after-statements = "deny"
-ref-option-ref = "deny"
-cast-lossless = "deny"
-semicolon-if-nothing-returned = "deny"
-ignored-unit-patterns = "deny"
-if-not-else = "deny"
-redundant-closure-for-method-calls = "deny"
-single-char-pattern = "deny"
-use-self = "deny"
-redundant-pub-crate = "deny"
-option-if-let-else = "allow"
-unnecessary-wraps = "allow"
-future-not-send = "warn"
-# cognitive-complexity = "warn"
-uninlined-format-args = "allow"
-wildcard-imports = "allow"
-too-many-lines = "allow"
-needless-raw-string-hashes = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+expect_fun_call = "deny"
+unwrap_in_result = "forbid"
+unwrap_or_default = "forbid"
+panic_in_result_fn = "deny"
+get_unwrap = "forbid"
+missing_errors_doc = "forbid"
+missing_panics_doc = "forbid"
+missing_safety_doc = "forbid"
+undocumented_unsafe_blocks = "forbid"
+unchecked_time_subtraction = "forbid"
+string_slice = "forbid"
+let_underscore_future = "forbid"
+let_underscore_must_use = "forbid"
+unused_result_ok = "forbid"
+map_err_ignore = "forbid"
+assertions_on_result_states = "forbid"
+await_holding_lock = "forbid"
+await_holding_refcell_ref = "forbid"
+if_let_mutex = "forbid"
+float_cmp = "forbid"
+float_cmp_const = "forbid"
+lossy_float_literal = "forbid"
+cast_sign_loss = "forbid"
+invalid_upcast_comparisons = "forbid"
+allow_attributes = "warn"
+allow_attributes_without_reason = "forbid"
+explicit_iter_loop = "deny"
+items_after_statements = "deny"
+ref_option_ref = "deny"
+cast_lossless = "deny"
+semicolon_if_nothing_returned = "deny"
+ignored_unit_patterns = "deny"
+if_not_else = "deny"
+redundant_closure_for_method_calls = "deny"
+single_char_pattern = "deny"
+use_self = "deny"
+clone_on_ref_ptr = "deny"
+cast_possible_wrap = "warn"
+cast_precision_loss = "warn"
+cast_possible_truncation = "warn"
+large_futures = "warn"
+future_not_send = "warn"
+# cognitive_complexity = "warn"
+redundant_pub_crate = "deny"
+option_if_let_else = "allow"
+unnecessary_wraps = "allow"
+uninlined_format_args = "allow"
+wildcard_imports = "allow"
+too_many_lines = "allow"
+needless_raw_string_hashes = "allow"
 pedantic = { level = "warn", priority = -1 }
-nursery = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -3 }
 
 # Needed for -Zminimal-versions to pass.
 # The dependency is not used in the project itself.
 [target.'cfg(any())'.dependencies]
-ahash = { version = "0.7.8", optional = true }
+ahash = { version = "0.8.15", optional = true }

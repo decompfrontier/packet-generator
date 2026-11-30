@@ -1,16 +1,43 @@
+use std::borrow::Cow;
+use std::fmt::Write;
 use std::path::PathBuf;
 
 mod glaze;
-
-pub use glaze::GlazeGenerator;
+mod gtest;
+mod symbols;
 
 use atomicow::CowArc;
 use itertools::Itertools;
-use stringcase::Caser;
 
-use crate::generators::{Addon, GeneratedSource, GenerationError, Generator, WithAddons};
+#[cfg(feature = "parallel")]
+use rayon::slice::ParallelSliceMut;
+
+use crate::generators::{GeneratedSource, GenerationError, Generator};
+use symbols::SymbolTable;
 
 use crate::intermediate::{DefinitionRegistry, schema::*};
+
+/// The JSON library to use for serialization and deserialization.
+#[derive(Debug, Clone, Copy)]
+pub enum JSONLibrary {
+    Glaze,
+    // Simdjson
+}
+
+/// The testing library to use for generating end-to-end roundtrip tests.
+#[derive(Debug, Clone, Copy)]
+pub enum TestingLibrary {
+    GoogleTest,
+    // Catch
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub enum FieldOrder {
+    #[default]
+    Source,
+
+    Aligned,
+}
 
 const AUTOGENERATION_NOTICE: &str = "
 // This file is auto-generated from a KDL specification by `packet-generator`.
@@ -22,41 +49,43 @@ fn split_documentation(doc: &str, indent_level: usize) -> String {
     super::utils::split_documentation(doc, TAB, "///", indent_level)
 }
 
-fn struct_format(string: &str) -> String {
-    string.to_pascal_case()
-}
-
-fn enum_format(string: &str) -> String {
-    string.to_pascal_case()
-}
-
-fn enum_variant_format(string: &str) -> String {
-    string.to_pascal_case()
-}
-
-fn struct_field_format(string: &str) -> String {
-    string.to_snake_case()
-}
-
 #[derive(Debug)]
 pub struct CxxGenerator {
-    addons: Vec<Box<dyn Addon<For = Self>>>,
+    json_library: JSONLibrary,
+    testing_library: Option<TestingLibrary>,
+    namespace: Option<String>,
+    field_order: FieldOrder,
     _private: (),
 }
 
 impl Default for CxxGenerator {
     fn default() -> Self {
-        Self::new()
+        Self::new(JSONLibrary::Glaze, None)
     }
 }
 
 impl CxxGenerator {
     #[must_use]
-    pub const fn new() -> Self {
+    pub const fn new(json_library: JSONLibrary, testing_library: Option<TestingLibrary>) -> Self {
         Self {
-            addons: vec![],
+            json_library,
+            testing_library,
+            namespace: None,
+            field_order: FieldOrder::Source,
             _private: (),
         }
+    }
+
+    #[must_use]
+    pub fn with_namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+
+    #[must_use]
+    pub const fn with_field_order(mut self, order: FieldOrder) -> Self {
+        self.field_order = order;
+        self
     }
 }
 
@@ -76,34 +105,58 @@ impl Generator for CxxGenerator {
 "#
         );
 
-        for addon in &self.addons {
-            if let Some(preamble) = addon.preamble(registry) {
-                content.push_str(&preamble);
-                content.push_str("\n\n");
-            }
+        if let Some(ref namespace_name) = self.namespace {
+            let _ignored = writeln!(content, "namespace {namespace_name} {{");
         }
 
-        let forward_definitions: Result<Vec<String>, _> = registry
-            .all_definitions()
-            .map(|def| match registry.get(def) {
-                Definition::Json(json) => Ok(format!("struct {};", struct_format(&json.name))),
-                Definition::IntEnum(int_enum) => {
-                    Ok(format!("enum class {};", enum_format(&int_enum.name)))
+        let sorted_definitions = registry
+            .sorted_definitions()
+            .map_err(GenerationError::CycleFound)?;
+
+        let symbols =
+            symbols::SymbolTable::new(registry, &sorted_definitions, self.namespace.as_deref());
+
+        let forward_definitions: Result<Vec<String>, _> = sorted_definitions
+            .iter()
+            .map(|&def| match registry.get(def) {
+                Definition::Json(_) => {
+                    let Some(name) = symbols.query(def) else {
+                        unreachable!("The value should exist because we just found it.")
+                    };
+
+                    Ok(format!("struct {};", name.raw()))
                 }
-                Definition::StringEnum(string_enum) => generate_str_enum_cxx(registry, string_enum),
+
+                Definition::IntEnum(_) => {
+                    let Some(name) = symbols.query(def) else {
+                        unreachable!("The value should exist because we just found.")
+                    };
+
+                    Ok(format!("enum class {};", name.raw()))
+                }
+
+                Definition::StringEnum(string_enum) => {
+                    generate_str_enum_cxx(&symbols, string_enum, def)
+                }
             })
             .collect();
 
         content.push_str(&forward_definitions?.join("\n\n"));
         content.push_str("\n\n");
 
-        let generated_sources: Result<Vec<String>, _> = registry
-            .sorted_definitions()
-            .map_err(GenerationError::CycleFound)?
+        let generated_sources: Result<Vec<String>, _> = sorted_definitions
             .iter()
             .filter_map(|&def| match registry.get(def) {
-                Definition::Json(json) => Some(generate_json_cxx(registry, json)),
-                Definition::IntEnum(int_enum) => Some(generate_int_enum_cxx(registry, int_enum)),
+                Definition::Json(json) => Some(generate_json_cxx(
+                    registry,
+                    &symbols,
+                    json,
+                    def,
+                    self.field_order,
+                )),
+                Definition::IntEnum(int_enum) => {
+                    Some(generate_int_enum_cxx(&symbols, int_enum, def))
+                }
                 Definition::StringEnum(_string_enum) => None,
             })
             .collect();
@@ -111,113 +164,129 @@ impl Generator for CxxGenerator {
         content.push_str(&generated_sources?.join("\n\n"));
         content.push_str("\n\n");
 
-        for addon in &self.addons {
-            if let Some(addon_content) = addon.content(registry) {
-                content.push_str(&addon_content?);
-                content.push('\n');
+        if let Some(ref namespace_name) = self.namespace {
+            let _ignored = writeln!(content, "}} // namespace {namespace_name}");
+        }
+
+        match self.json_library {
+            JSONLibrary::Glaze => {
+                content.push_str(glaze::preamble());
+
+                for &def in &sorted_definitions {
+                    if let Definition::Json(json) = registry.get(def) {
+                        let content_string =
+                            glaze::generate_json_cxx(registry, def, json, &symbols)?;
+                        content.push_str(&content_string);
+                        content.push_str("\n\n");
+                    }
+                }
+
+                content.push_str(glaze::postamble());
             }
         }
 
-        for addon in &self.addons {
-            if let Some(postamble) = addon.postamble(registry) {
-                content.push_str(&postamble);
-                content.push_str("\n\n");
-            }
-        }
-
-        Ok(vec![GeneratedSource {
+        let mut sources = vec![GeneratedSource {
             filename: PathBuf::from(format!("{}.hpp", initial_filename)),
             content,
-        }])
+        }];
+
+        match (self.json_library, self.testing_library) {
+            (JSONLibrary::Glaze, Some(TestingLibrary::GoogleTest)) => {
+                sources.push(GeneratedSource {
+                    filename: PathBuf::from(format!("{initial_filename}_test.cpp")),
+                    content: gtest::generate_glaze_test_file(
+                        registry,
+                        &sorted_definitions,
+                        &symbols,
+                        initial_filename,
+                    )?,
+                });
+            }
+
+            (JSONLibrary::Glaze, None) => {}
+        }
+
+        Ok(sources)
     }
 
     fn json_name<'a>(&'a self, definition: &'a Json) -> CowArc<'a, str> {
-        CowArc::Owned(struct_format(&definition.name).into())
+        CowArc::Owned(symbols::struct_format(&definition.name).into())
     }
 
     fn json_field_name<'a>(&'a self, definition: &'a JsonField) -> CowArc<'a, str> {
-        CowArc::Owned(struct_field_format(&definition.name).into())
+        CowArc::Owned(symbols::struct_field_format(&definition.name).into())
     }
 
     fn int_enum_name<'a>(&'a self, definition: &'a IntEnum) -> CowArc<'a, str> {
-        CowArc::Owned(enum_format(&definition.name).into())
+        CowArc::Owned(symbols::enum_format(&definition.name).into())
     }
 
     fn int_enum_variant_name<'a>(&'a self, definition: &'a IntEnumVariant) -> CowArc<'a, str> {
-        CowArc::Owned(enum_variant_format(&definition.name).into())
+        CowArc::Owned(symbols::enum_variant_format(&definition.name).into())
     }
 
     fn string_enum_name<'a>(&'a self, definition: &'a StringEnum) -> CowArc<'a, str> {
-        CowArc::Owned(enum_format(&definition.name).into())
+        CowArc::Owned(symbols::enum_format(&definition.name).into())
     }
 
     fn string_enum_variant_name<'a>(
         &'a self,
         definition: &'a StringEnumVariant,
     ) -> CowArc<'a, str> {
-        CowArc::Owned(enum_variant_format(&definition.name).into())
-    }
-}
-
-impl WithAddons for CxxGenerator {
-    fn add_addon<T>(&mut self, addon: T)
-    where
-        T: super::Addon<For = Self> + 'static,
-        Self: Sized,
-    {
-        self.addons.push(Box::new(addon));
+        CowArc::Owned(symbols::enum_variant_format(&definition.name).into())
     }
 }
 
 /// Converts a `DataType` to types recognized by C++.
-fn convert_datatype(
+fn convert_datatype<'a>(
     datatype: &DataType,
     registry: &DefinitionRegistry,
-) -> Result<String, GenerationError> {
+    symbols: &'a SymbolTable,
+) -> Result<Cow<'a, str>, GenerationError> {
     match datatype {
-        DataType::I32 { .. } => Ok(String::from("int32_t")),
+        DataType::I32 { .. } => Ok(Cow::Borrowed("int32_t")),
 
-        DataType::U32 { .. } => Ok(String::from("uint32_t")),
+        DataType::U32 { .. } => Ok(Cow::Borrowed("uint32_t")),
 
-        DataType::I64 { .. } => Ok(String::from("int64_t")),
+        DataType::I64 { .. } => Ok(Cow::Borrowed("int64_t")),
 
-        DataType::U64 { .. } => Ok(String::from("uint64_t")),
+        DataType::U64 { .. } => Ok(Cow::Borrowed("uint64_t")),
 
         // Custom `float`/`double` to support C++20 floating point.
-        DataType::F32 { .. } => Ok(String::from("pkg::float32")),
-        DataType::F64 => Ok(String::from("pkg::float64")),
+        DataType::F32 { .. } => Ok(Cow::Borrowed("pkg::float32")),
+        DataType::F64 => Ok(Cow::Borrowed("pkg::float64")),
 
-        DataType::Bool { .. } => Ok(String::from("bool")),
+        DataType::Bool { .. } => Ok(Cow::Borrowed("bool")),
 
-        DataType::String => Ok(String::from("std::string")),
+        DataType::String => Ok(Cow::Borrowed("std::string")),
 
-        DataType::Datetime | DataType::DatetimeUnix => Ok(String::from("pkg::chrono_time")),
+        DataType::Datetime | DataType::DatetimeUnix => Ok(Cow::Borrowed("pkg::chrono_time")),
 
         DataType::Map { key, value } => {
-            let key = convert_datatype(key, registry)?;
-            let value = convert_datatype(value, registry)?;
+            let key = convert_datatype(key, registry, symbols)?;
+            let value = convert_datatype(value, registry, symbols)?;
 
-            Ok(format!("std::unordered_map<{key}, {value}>"))
+            Ok(Cow::Owned(format!("std::unordered_map<{key}, {value}>")))
         }
 
         DataType::Array {
             inner_type,
             size: ArraySize::Dynamic,
         } => {
-            let inner = convert_datatype(inner_type, registry)?;
+            let inner = convert_datatype(inner_type, registry, symbols)?;
 
-            Ok(format!("std::vector<{inner}>"))
+            Ok(Cow::Owned(format!("std::vector<{inner}>")))
         }
 
         DataType::Array {
             inner_type,
             size: ArraySize::Fixed(size),
         } => {
-            let inner = convert_datatype(inner_type, registry)?;
+            let inner = convert_datatype(inner_type, registry, symbols)?;
 
             match size.get() {
                 1 => Ok(inner),
-                n => Ok(format!("std::array<{inner}, {n}>")),
+                n => Ok(Cow::Owned(format!("std::array<{inner}, {n}>"))),
             }
         }
 
@@ -226,9 +295,9 @@ fn convert_datatype(
             separator: _,
             size: ArraySize::Dynamic,
         } => {
-            let inner = convert_datatype(inner_type, registry)?;
+            let inner = convert_datatype(inner_type, registry, symbols)?;
 
-            Ok(format!("pkg::string_list<{inner}>"))
+            Ok(Cow::Owned(format!("pkg::string_list<{inner}>")))
         }
 
         DataType::StringArray {
@@ -242,36 +311,31 @@ fn convert_datatype(
 
         DataType::Definition {
             definition: weak,
-            encoding: JsonEncoding::Json,
+            encoding: DefinitionEncoding::Native,
         } => {
-            let definition = registry.get(*weak);
-            match *definition {
-                Definition::StringEnum(ref str_enum) => {
-                    Ok(format!("{}::Type", enum_format(&str_enum.name)))
-                }
+            let Some(sym) = symbols.query(*weak) else {
+                unreachable!();
+            };
 
-                Definition::Json(ref json) => Ok(struct_format(&json.name)),
-                Definition::IntEnum(ref int_enum) => Ok(enum_format(&int_enum.name)),
-            }
+            Ok(sym.type_name().into())
         }
 
         DataType::Definition {
             definition: _,
-            encoding: JsonEncoding::String,
+            encoding: DefinitionEncoding::String,
         } => {
             // TODO(anri): Handle JSON string encoding
             todo!("String-encoded JSONs are not implemented yet.");
         }
 
         DataType::Unknown { name: other, .. } => match registry.find(other) {
-            Some((definition, _idx)) => match definition {
-                Definition::StringEnum(str_enum) => {
-                    Ok(format!("{}::Type", enum_format(&str_enum.name)))
-                }
+            Some((_definition, idx)) => {
+                let Some(sym) = symbols.query(idx) else {
+                    unreachable!();
+                };
 
-                Definition::Json(json) => Ok(struct_format(&json.name)),
-                Definition::IntEnum(int_enum) => Ok(enum_format(&int_enum.name)),
-            },
+                Ok(sym.type_name().into())
+            }
 
             None => Err(GenerationError::TypeNotFound {
                 name: other.clone(),
@@ -283,24 +347,49 @@ fn convert_datatype(
 
 fn generate_json_cxx(
     registry: &DefinitionRegistry,
+    symbols: &SymbolTable,
     json: &Json,
+    def: DefinitionRef,
+    field_order: FieldOrder,
 ) -> Result<String, GenerationError> {
     // TODO(anri):
     // Calculate the approximate sizes of the C++ types and re-order the fields
     //   to pack them more efficiently, from largest to smallest.
     // We could do this optimization because JSON has no ordering requirement.
 
-    let fields: String = json
-        .fields
-        .iter()
+    let mut fields: Vec<_> = json.fields_any_order().collect();
+
+    if matches!(field_order, FieldOrder::Aligned) {
+        #[cfg(feature = "parallel")]
+        fields.par_sort_unstable_by(|a, b| {
+            symbols
+                .alignment_of(&b.type_)
+                .cmp(&symbols.alignment_of(&a.type_))
+                .then_with(|| a.index.cmp(&b.index))
+        });
+
+        #[cfg(not(feature = "parallel"))]
+        fields.sort_unstable_by(|a, b| {
+            symbols
+                .alignment_of(&b.type_)
+                .cmp(&symbols.alignment_of(&a.type_))
+                .then_with(|| a.index.cmp(&b.index))
+        });
+    }
+
+    let fields: String = fields
+        .into_iter()
         .map(|field| -> Result<String, GenerationError> {
-            let mut datatype = convert_datatype(&field.type_, registry)?;
+            let mut datatype = convert_datatype(&field.type_, registry, symbols)?;
 
             if field.optional {
-                datatype = format!("std::optional<{datatype}>");
+                datatype = Cow::Owned(format!("std::optional<{datatype}>"));
             }
 
-            let name = struct_field_format(&field.name);
+            let Some(name) = symbols.query_field(def, field.index) else {
+                unreachable!();
+            };
+
             let doc = split_documentation(&field.doc, 0);
 
             Ok(format!(
@@ -311,7 +400,12 @@ fn generate_json_cxx(
         })
         .process_results(|mut x| x.join("\n"))?;
 
-    let struct_name = struct_format(&json.name);
+    let Some(struct_name) = symbols.query(def) else {
+        unreachable!();
+    };
+
+    let struct_name = struct_name.raw();
+
     let struct_doc = split_documentation(&json.doc, 0);
 
     let content = format!(
@@ -326,17 +420,26 @@ struct {struct_name} {{
 }
 
 fn generate_int_enum_cxx(
-    _registry: &DefinitionRegistry,
+    symbols: &SymbolTable,
     int_enum: &IntEnum,
+    def: DefinitionRef,
 ) -> Result<String, GenerationError> {
     let start = int_enum.start;
 
-    let mut variants_iter = int_enum.variants.iter().sorted_unstable_by_key(|a| a.index);
+    let Some(enum_sym) = symbols.query(def) else {
+        unreachable!()
+    };
+
+    let enum_name = enum_sym.raw();
+
+    let mut variants_iter = int_enum.sorted_variants();
 
     let first_variant = variants_iter
         .next()
         .map(|variant| {
-            let name = enum_variant_format(&variant.name);
+            let Some(name) = symbols.query_field(def, variant.index) else {
+                unreachable!()
+            };
 
             let start = variant.value.unwrap_or(start);
             let doc = split_documentation(&variant.doc, 1);
@@ -347,7 +450,10 @@ fn generate_int_enum_cxx(
 
     let variants_str = variants_iter
         .map(|variant| {
-            let name = enum_variant_format(&variant.name);
+            let Some(name) = symbols.query_field(def, variant.index) else {
+                unreachable!()
+            };
+
             let maybe_val = variant.value.map(|v| format!(" = {v}")).unwrap_or_default();
             let doc = split_documentation(&variant.doc, 1);
 
@@ -359,26 +465,33 @@ fn generate_int_enum_cxx(
 
     let content = format!(
         "{doc}
-enum class {} {{
+enum class {enum_name} {{
 {first_variant}
 {variants_str}
 }};",
-        enum_format(&int_enum.name),
     );
 
     Ok(content)
 }
 
 fn generate_str_enum_cxx(
-    _registry: &DefinitionRegistry,
+    symbols: &SymbolTable,
     str_enum: &StringEnum,
+    def: DefinitionRef,
 ) -> Result<String, GenerationError> {
+    let Some(sym) = symbols.query(def) else {
+        unreachable!();
+    };
+
+    let name = sym.raw();
+
     let variants = str_enum
-        .variants
-        .iter()
-        .sorted_unstable_by_key(|a| a.index)
+        .sorted_variants()
         .map(|variant| {
-            let name = enum_variant_format(&variant.name);
+            let Some(name) = symbols.query_field(def, variant.index) else {
+                unreachable!();
+            };
+
             let doc = split_documentation(&variant.doc, 1);
             let val = &variant.value;
             format!("\n{doc}\n{TAB}constexpr const auto {name} = \"{val}\";")
@@ -389,11 +502,10 @@ fn generate_str_enum_cxx(
 
     let content = format!(
         "{doc}
-namespace {} {{
+namespace {name} {{
 {TAB}using Type = std::string;
 {variants}
 }};",
-        enum_format(&str_enum.name),
     );
 
     Ok(content)
@@ -401,6 +513,7 @@ namespace {} {{
 
 #[cfg(test)]
 mod tests {
+    use super::symbols::*;
     use super::*;
     use crate::kdl_parser::SourceInfo;
 
@@ -425,21 +538,21 @@ mod tests {
             (0, 0).into(),
         );
 
-        json.add_field(JsonField {
+        assert!(json.add_field(JsonField {
             index: 0,
-            name: arced_name.clone(),
+            name: Arc::clone(&arced_name),
             key: String::new(),
             type_: DataType::String,
             optional: false,
             doc: String::new(),
             span: (0, 0).into(),
-        });
+        }));
 
         let mut int_enum = IntEnum::new(TEST_NAME.to_owned(), 0, String::new(), 0);
 
         int_enum.add_variant(IntEnumVariant {
             index: 0,
-            name: arced_name.clone(),
+            name: Arc::clone(&arced_name),
             doc: String::new(),
             value: None,
         });
@@ -461,7 +574,9 @@ mod tests {
     }
 
     const TEST_NAME: &str = "any-random_namedSequence-Of_characters";
-    const TEST_GENERATOR: CxxGenerator = CxxGenerator::new();
+    static TEST_GENERATOR: LazyLock<CxxGenerator> =
+        LazyLock::new(|| CxxGenerator::new(JSONLibrary::Glaze, None));
+
     static TEST_DATA: LazyLock<SyntheticData> = LazyLock::new(build_synthetic_definitions);
 
     #[test]
@@ -479,7 +594,7 @@ mod tests {
 
         assert_eq!(
             TEST_GENERATOR
-                .json_field_name(TEST_DATA.json.fields.get(TEST_NAME).unwrap())
+                .json_field_name(TEST_DATA.json.find_field_by_name(TEST_NAME).unwrap())
                 .as_ref(),
             expected
         );
@@ -510,35 +625,19 @@ mod tests {
 
         assert_eq!(
             TEST_GENERATOR
-                .int_enum_variant_name(TEST_DATA.int_enum.variants.get(TEST_NAME).unwrap())
+                .int_enum_variant_name(TEST_DATA.int_enum.find_variant_by_name(TEST_NAME).unwrap())
                 .as_ref(),
             expected
         );
 
         assert_eq!(
             TEST_GENERATOR
-                .string_enum_variant_name(TEST_DATA.str_enum.variants.get(TEST_NAME).unwrap())
+                .string_enum_variant_name(
+                    TEST_DATA.str_enum.find_variant_by_name(TEST_NAME).unwrap()
+                )
                 .as_ref(),
             expected
         );
-    }
-
-    #[test]
-    fn can_add_addons() {
-        #[derive(Debug, Clone)]
-        struct MockAddon {}
-        impl Addon for MockAddon {
-            type For = CxxGenerator;
-        }
-
-        let mut generator = CxxGenerator::new();
-        assert!(generator.addons.is_empty());
-
-        generator.add_addon(MockAddon {});
-        generator.add_addon(MockAddon {});
-        generator.add_addon(MockAddon {});
-
-        assert_eq!(generator.addons.len(), 3);
     }
 
     #[test]

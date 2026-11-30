@@ -2,7 +2,7 @@
 
 #include "pkgen_helpers.hpp"
 #include <glaze/glaze.hpp>
-
+#include <type_traits>
 
 namespace pkg::glaze {
 
@@ -14,7 +14,7 @@ namespace pkg::glaze {
 #endif
 
 #if __STDCPP_FLOAT64_T__ > 0 // for compatibility with Clang for Android NDK
-    #define glz_write_f64(memptr) glz::write_float64<T>;
+    #define glz_write_f64(memptr) glz::write_float64<memptr>;
 #else
     #define glz_write_f64(memptr) memptr
 #endif
@@ -118,6 +118,59 @@ constexpr auto array_string = glz::custom<
 } // namespace pkg::glaze
 
 namespace glz {
+
+
+// Glaze has no native read/write support for std::float32_t/std::float64_t.
+// Convert through float/double so generated structs can keep the C++23 types.
+#if defined(__STDCPP_FLOAT32_T__) && __STDCPP_FLOAT32_T__
+template <class T>
+  requires (num_t<T> && std::is_same_v<T, std::float32_t>
+            && !std::is_same_v<T, float>)
+struct from<JSON, T> {
+    template <auto Opts>
+    static void op(auto&& value, auto&& ctx, auto&& it, auto&& end) {
+        float tmp{};
+        parse<JSON>::op<Opts>(tmp, ctx, it, end);
+        value = static_cast<std::float32_t>(tmp);
+    }
+};
+
+template <class T>
+  requires (num_t<T> && std::is_same_v<T, std::float32_t>
+            && !std::is_same_v<T, float>)
+struct to<JSON, T> {
+    template <auto Opts, class B>
+    static void op(auto&& value, auto&& ctx, B&& b, auto&& ix) noexcept {
+        const float tmp = static_cast<float>(value);
+        serialize<JSON>::op<Opts>(tmp, ctx, b, ix);
+    }
+};
+#endif
+
+#if defined(__STDCPP_FLOAT64_T__) && __STDCPP_FLOAT64_T__
+template <class T>
+  requires (num_t<T> && std::is_same_v<T, std::float64_t>
+            && !std::is_same_v<T, double>)
+struct from<JSON, T> {
+    template <auto Opts>
+    static void op(auto&& value, auto&& ctx, auto&& it, auto&& end) {
+        double tmp{};
+        parse<JSON>::op<Opts>(tmp, ctx, it, end);
+        value = static_cast<std::float64_t>(tmp);
+    }
+};
+
+template <class T>
+  requires (num_t<T> && std::is_same_v<T, std::float64_t>
+            && !std::is_same_v<T, double>)
+struct to<JSON, T> {
+    template <auto Opts, class B>
+    static void op(auto&& value, auto&& ctx, B&& b, auto&& ix) noexcept {
+        const double tmp = static_cast<double>(value);
+        serialize<JSON>::op<Opts>(tmp, ctx, b, ix);
+    }
+};
+#endif
 
 template <class T> struct from<JSON, pkg::glaze::single_array_helper<T>> {
     template <auto Opts>

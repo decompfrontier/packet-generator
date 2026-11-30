@@ -6,59 +6,84 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use std::{env::current_dir, path::PathBuf};
 
-use miette::{Context, miette};
+use miette::{Context, IntoDiagnostic, miette};
 use packet_generator::generators::write_sources;
+use packet_generator::kdl_parser::{Diagnostics, Document, Parser, RawParse};
 use packet_generator::{
-    generators::{CxxGenerator, GenerationError, Generator, GlazeGenerator, WithAddons},
-    kdl_parser::{Diagnostic, ParserOpts, ParsingError},
+    generators::{self, Generator, cpp::CxxGenerator},
+    intermediate::DefinitionRegistry,
 };
+use vfs::{DiskFS, DiskFSRoot, Vfs};
+
+use packet_generator_cli::read_all_kdls_from_directory;
 
 use crate::cli::CxxSerializer;
 
 mod cli;
 
-#[derive(Debug, thiserror::Error)]
-#[expect(dead_code)]
-enum ApplicationError {
-    #[error(transparent)]
-    MietteReport(#[from] ParsingError),
+fn finalize_raw(raw: RawParse) -> Result<(Document, Diagnostics), miette::Report> {
+    match raw {
+        RawParse::Done { .. } => match raw.finalize() {
+            Ok(result) => Ok(result),
+            Err(error) => {
+                error.diagnostics.print();
+                Err(miette!("schema validation failed"))
+            }
+        },
 
-    #[error(transparent)]
-    Diagnostic(#[from] Diagnostic),
+        RawParse::Fatal(diagnostics) => {
+            diagnostics.print();
 
-    #[error(transparent)]
-    Generation(#[from] GenerationError),
+            Err(miette!("failed to parse schema"))
+        }
+    }
+}
+
+fn into_definitions(document: Document) -> Result<DefinitionRegistry, miette::Report> {
+    match document.into_registry() {
+        Ok(definitions) => Ok(definitions),
+        Err(error) => {
+            error.diagnostics.print();
+            Err(miette!("could not build the definition registry"))
+        }
+    }
 }
 
 fn main() -> Result<(), miette::Report> {
     let args = cli::parse_args();
 
-    match args {
-        cli::CliArgs::DumpRepresentation { input } => {
-            let path = PathBuf::from(input);
+    let mut roots: Vec<_> = args
+        .parser_roots
+        .iter()
+        .map(|(name, path)| -> Result<_, _> { DiskFSRoot::new(name, path) })
+        .collect::<Result<_, _>>()
+        .into_diagnostic()?;
 
-            let doc_str = std::fs::read_to_string(&path)
-                .map_err(|e| miette::miette!(e))
-                .wrap_err_with(|| format!("cannot open file: {}", path.display()))?;
+    if roots.is_empty() {
+        let cwd = current_dir().map_err(|e| miette::miette!(e))?;
+        roots.push(DiskFSRoot::new("cwd", cwd).into_diagnostic()?);
+    }
 
-            let (doc, warnings) = packet_generator::kdl_parser::raw_parse_kdl(
-                doc_str,
-                &path,
-                &ParserOpts::default(),
-            )?;
+    let parser_opts = {
+        let vfs = DiskFS::new(roots).into_diagnostic()?;
+        Parser::new(vfs)
+    };
 
-            warnings.print_warnings_if_any();
+    match args.command {
+        cli::Command::DumpRepresentation { input } => {
+            let path = parser_opts.vfs().normalize_path(input).into_diagnostic()?;
 
-            println!("Parser: {:#?}", doc);
+            let raw_parse = parser_opts.parse([path.as_path_ref()]);
 
-            let doc = doc.finalize()?;
+            let (doc, diagnostics) = finalize_raw(raw_parse)?;
+            diagnostics.print();
 
-            let definitions = packet_generator::kdl_parser::document_to_definitions(doc)?;
+            let definitions = into_definitions(doc)?;
 
             println!("Registry: {:#?}", definitions);
         }
 
-        cli::CliArgs::Generate {
+        cli::Command::Generate {
             input,
             language,
             output_directory,
@@ -68,21 +93,46 @@ fn main() -> Result<(), miette::Report> {
                 None => current_dir().map_err(|e| miette::miette!(e))?,
             };
 
+            let vfs = parser_opts.vfs();
+
+            let path = vfs.normalize_path(&input).into_diagnostic()?;
+
+            let disk_path = PathBuf::from(&input);
+
+            let raw_parse = if disk_path.is_dir() {
+                read_all_kdls_from_directory("cwd", Some(path.as_path_ref()), &parser_opts)?
+            } else {
+                parser_opts.parse([path.as_path_ref()])
+            };
+
+            let (doc, diagnostics) = finalize_raw(raw_parse)?;
+            diagnostics.print();
+
+            let definitions = into_definitions(doc)?;
+
             let generator = match language {
                 cli::ProgrammingLanguage::Cxx(options) => {
-                    let mut cxx_generator = CxxGenerator::new();
-
-                    match options.serializer {
-                        CxxSerializer::Glaze => {
-                            cxx_generator.add_addon(GlazeGenerator {});
-                        }
+                    let json_library = match options.serializer {
+                        CxxSerializer::Glaze => generators::cpp::JSONLibrary::Glaze,
 
                         CxxSerializer::Simdjson => {
                             return Err(miette::miette!(
-                                "Simdjson secondary generator for Cxx is not implemented!"
+                                "Simdjson generator for C++ is not implemented!"
                             ));
                         }
-                    }
+                    };
+
+                    let cxx_generator = CxxGenerator::new(
+                        json_library,
+                        Some(generators::cpp::TestingLibrary::GoogleTest),
+                    )
+                    .with_field_order(options.order.into());
+
+                    let cxx_generator = if let Some(namespace) = options.namespace {
+                        cxx_generator.with_namespace(namespace)
+                    } else {
+                        cxx_generator
+                    };
 
                     Box::new(cxx_generator)
                 }
@@ -94,55 +144,43 @@ fn main() -> Result<(), miette::Report> {
                 }
             };
 
-            let input_path = PathBuf::from(input);
-
-            let doc_str = std::fs::read_to_string(&input_path)
-                .map_err(|e| miette::miette!(e))
-                .wrap_err_with(|| format!("cannot open file: {}", input_path.display()))?;
-
-            let (doc, warnings) = packet_generator::kdl_parser::raw_parse_kdl(
-                doc_str,
-                &input_path,
-                &ParserOpts::default(),
-            )?;
-
-            warnings.print_warnings_if_any();
-
-            let doc = doc.finalize()?;
-
-            let definitions = packet_generator::kdl_parser::document_to_definitions(doc)?;
-
             let sources = generator
                 .generate(
                     &definitions,
-                    input_path
+                    disk_path
                         .file_stem()
                         .ok_or_else(|| {
                             miette!(
                                 "could not obtain file name from path `{}`",
-                                input_path.display()
+                                disk_path.display()
                             )
                         })?
                         .to_str()
                         .ok_or_else(|| {
                             miette!(
                                 "file name `{}` is not a valid UTF-8 string",
-                                input_path.display()
+                                disk_path.display()
                             )
                         })?,
                 )
-                .map_err(|e| miette::miette!("could not generate sources: {e}"))?;
+                .into_diagnostic()
+                .wrap_err("could not generate sources")?;
 
             write_sources(&output_directory, &sources)?;
         }
 
-        cli::CliArgs::Version {} => {
+        cli::Command::Version {} => {
             let version = env!("CARGO_PKG_VERSION");
-            print!("packet-generator v{version} ");
+            print!("packet-generator v{version}");
 
             #[cfg(feature = "mimalloc")]
             {
-                print!("[+mimalloc] ");
+                print!(" [+mimalloc]");
+            }
+
+            #[cfg(feature = "parallel")]
+            {
+                print!(" [+parallel]");
             }
 
             println!();

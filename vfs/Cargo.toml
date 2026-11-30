@@ -1,0 +1,12 @@
+[package]
+name = "vfs"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cap-std = "4.0.3"
+globset = { workspace = true }
+clean-path = "0.2"
+
+[lints]
+workspace = true

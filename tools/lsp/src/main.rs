@@ -1,29 +1,26 @@
 // This implementation is based on the official one from `kdl-org/kdl-rs`, which
 // in turn is based on the tower-lsp-boilerplate.
 
-use std::path::PathBuf;
+use std::{env::current_dir, error::Error};
 
 use dashmap::DashMap;
 use packet_generator::kdl_parser::{
-    ParserOpts, ParsingError,
+    Parser, RawParse,
     schema::{JsonDefinition, RawDocument},
 };
 use ropey::Rope;
 use tower_lsp::{Client, LanguageServer, LspService, Server, async_trait, jsonrpc, lsp_types::*};
+use vfs::{DiskFS, DiskFSRoot, Vfs};
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "LSP line and column numbers fit in u32"
+)]
 fn char_to_position(char_idx: usize, rope: &Rope) -> Position {
     let line_idx = rope.char_to_line(char_idx);
     let line_char_idx = rope.line_to_char(line_idx);
     let column_idx = char_idx - line_char_idx;
     Position::new(line_idx as u32, column_idx as u32)
-}
-
-#[allow(dead_code)]
-fn offset_to_position(offset: usize, rope: &Rope) -> Option<Position> {
-    let line = rope.try_char_to_line(offset).ok()?;
-    let first_char_of_line = rope.try_line_to_char(line).ok()?;
-    let column = offset - first_char_of_line;
-    Some(Position::new(line as u32, column as u32))
 }
 
 fn position_to_offset(position: Position, rope: &Rope) -> Option<usize> {
@@ -32,7 +29,7 @@ fn position_to_offset(position: Position, rope: &Rope) -> Option<usize> {
     Some(slice.len_bytes())
 }
 
-fn to_lsp_sev(sev: miette::Severity) -> DiagnosticSeverity {
+const fn to_lsp_sev(sev: miette::Severity) -> DiagnosticSeverity {
     match sev {
         miette::Severity::Advice => DiagnosticSeverity::HINT,
         miette::Severity::Warning => DiagnosticSeverity::WARNING,
@@ -40,17 +37,29 @@ fn to_lsp_sev(sev: miette::Severity) -> DiagnosticSeverity {
     }
 }
 
+fn search_start(document: &RawDocument, path: &str, char_off: usize) -> bool {
+    document
+        .json_definitions
+        .iter()
+        .any(|def: &JsonDefinition| {
+            char_off >= def.span.offset()
+                && char_off <= (def.span.offset() + def.span.len())
+                && def.source_info.name == path
+        })
+}
+
 #[derive()]
 struct Backend {
     client: Client,
     files: DashMap<String, Rope>,
     semantic_map: DashMap<String, RawDocument>,
+    parser_opts: Parser,
 }
 
 impl Backend {
-    async fn on_change(&self, uri: Url, text: &str) {
+    fn on_change(&self, uri: &Url, text: &str) {
         let rope = Rope::from_str(text);
-        self.files.insert(uri.to_string(), rope.clone());
+        self.files.insert(uri.to_string(), rope);
     }
 }
 
@@ -100,7 +109,7 @@ impl LanguageServer for Backend {
                 completion_provider: Some(CompletionOptions {
                     resolve_provider: Some(false),
                     trigger_characters: None,
-                    work_done_progress_options: Default::default(),
+                    work_done_progress_options: WorkDoneProgressOptions::default(),
                     all_commit_characters: None,
                     completion_item: None,
                 }),
@@ -132,8 +141,7 @@ impl LanguageServer for Backend {
     }
 
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
-        self.on_change(params.text_document.uri, &params.text_document.text)
-            .await;
+        self.on_change(&params.text_document.uri, &params.text_document.text);
     }
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
@@ -141,13 +149,12 @@ impl LanguageServer for Backend {
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
-        self.on_change(params.text_document.uri, &params.content_changes[0].text)
-            .await;
+        self.on_change(&params.text_document.uri, &params.content_changes[0].text);
     }
 
     async fn did_save(&self, params: DidSaveTextDocumentParams) {
         if let Some(text) = params.text.as_ref() {
-            self.on_change(params.text_document.uri, text).await;
+            self.on_change(&params.text_document.uri, text);
         }
     }
 
@@ -161,9 +168,10 @@ impl LanguageServer for Backend {
         let uri_str = uri.to_string();
         let path = uri.path();
 
-        let (source, document) = match (self.files.get(&uri_str), self.semantic_map.get(&uri_str)) {
-            (Some(source), Some(document)) => (source, document),
-            _ => return Ok(None),
+        let (Some(source), Some(document)) =
+            (self.files.get(&uri_str), self.semantic_map.get(&uri_str))
+        else {
+            return Ok(None);
         };
 
         let Some(position) = position_to_offset(params.text_document_position.position, &source)
@@ -171,22 +179,9 @@ impl LanguageServer for Backend {
             return Ok(None);
         };
 
-        async fn search_start(document: &RawDocument, path: &str, char_off: usize) -> bool {
-            let maybe_json = document
-                .json_definitions
-                .iter()
-                .find(|def: &&JsonDefinition| {
-                    char_off >= def.span.offset()
-                        && char_off <= (def.span.offset() + def.span.len())
-                        && def.source_info.name == path
-                });
-
-            maybe_json.is_some()
-        }
-
         let mut completions = vec![];
 
-        if search_start(&document, path, position).await {
+        if search_start(&document, path, position) {
             completions.push(CompletionItem {
                 label: String::from("doc"),
                 // label_details: todo!(),
@@ -245,130 +240,94 @@ impl LanguageServer for Backend {
 
         let path = params.text_document.uri.path();
 
-        let res = packet_generator::kdl_parser::raw_parse_kdl(
-            file.to_string(),
-            &PathBuf::from(path),
-            &ParserOpts::default(),
-        );
+        let path = self
+            .parser_opts
+            .vfs()
+            .normalize_path(path)
+            .map_err(|e| jsonrpc::Error::invalid_params(format!("{e}")))?;
+        let report = self.parser_opts.parse([path.as_path_ref()]);
 
-        match res {
-            Ok((document, warnings)) => {
+        let mut new_diagnostics = vec![];
+
+        match report {
+            RawParse::Done { document, warnings } => {
                 self.semantic_map.insert(uri, document);
 
-                let new_diagnostics: Vec<_> = warnings
-                    .iter()
-                    .map(|diag| {
-                        Diagnostic::new(
-                            Range::new(
-                                char_to_position(diag.span.offset(), &file),
-                                char_to_position(diag.span.offset() + diag.span.len(), &file),
-                            ),
-                            Some(to_lsp_sev(diag.severity)),
-                            None,
-                            None,
-                            diag.message.clone(),
-                            None,
-                            None,
-                        )
-                    })
-                    .collect();
-
-                if new_diagnostics.is_empty() {
-                    Ok(default_return)
-                } else {
-                    Ok(DocumentDiagnosticReportResult::Report(
-                        DocumentDiagnosticReport::Full(RelatedFullDocumentDiagnosticReport {
-                            related_documents: None,
-                            full_document_diagnostic_report: FullDocumentDiagnosticReport {
-                                result_id: None,
-                                items: new_diagnostics,
-                            },
-                        }),
-                    ))
-                }
+                new_diagnostics.extend(warnings.iter().map(|diag| {
+                    Diagnostic::new(
+                        Range::new(
+                            char_to_position(diag.span.offset(), &file),
+                            char_to_position(diag.span.offset() + diag.span.len(), &file),
+                        ),
+                        Some(to_lsp_sev(diag.severity)),
+                        None,
+                        None,
+                        diag.message.clone(),
+                        None,
+                        None,
+                    )
+                }));
             }
 
-            Err(errors) => match errors {
-                ParsingError::KdlError(kdl_error) => {
-                    let diags = kdl_error
-                        .diagnostics
-                        .into_iter()
-                        .map(|diag| {
-                            Diagnostic::new(
-                                Range::new(
-                                    char_to_position(diag.span.offset(), &file),
-                                    char_to_position(diag.span.offset() + diag.span.len(), &file),
-                                ),
-                                Some(to_lsp_sev(diag.severity)),
-                                None,
-                                None,
-                                diag.to_string(),
-                                None,
-                                None,
-                            )
-                        })
-                        .collect();
+            RawParse::Fatal(diagnostics) => {
+                new_diagnostics.extend(diagnostics.iter().map(|diag| {
+                    Diagnostic::new(
+                        Range::new(
+                            char_to_position(diag.span.offset(), &file),
+                            char_to_position(diag.span.offset() + diag.span.len(), &file),
+                        ),
+                        Some(to_lsp_sev(diag.severity)),
+                        None,
+                        None,
+                        diag.message.clone(),
+                        None,
+                        None,
+                    )
+                }));
+            }
+        }
 
-                    Ok(DocumentDiagnosticReportResult::Report(
-                        DocumentDiagnosticReport::Full(RelatedFullDocumentDiagnosticReport {
-                            related_documents: None,
-                            full_document_diagnostic_report: FullDocumentDiagnosticReport {
-                                result_id: None,
-                                items: diags,
-                            },
-                        }),
-                    ))
-                }
-
-                ParsingError::Diagnostics {
-                    source_info: _,
-                    diagnostics,
-                } => {
-                    let new_diagnostics = diagnostics
-                        .into_iter()
-                        .map(|diag| {
-                            Diagnostic::new(
-                                Range::new(
-                                    char_to_position(diag.span.offset(), &file),
-                                    char_to_position(diag.span.offset() + diag.span.len(), &file),
-                                ),
-                                Some(to_lsp_sev(diag.severity)),
-                                None,
-                                None,
-                                diag.message,
-                                None,
-                                None,
-                            )
-                        })
-                        .collect();
-
-                    Ok(DocumentDiagnosticReportResult::Report(
-                        DocumentDiagnosticReport::Full(RelatedFullDocumentDiagnosticReport {
-                            related_documents: None,
-                            full_document_diagnostic_report: FullDocumentDiagnosticReport {
-                                result_id: None,
-                                items: new_diagnostics,
-                            },
-                        }),
-                    ))
-                }
-
-                _ => Ok(default_return),
-            },
+        if new_diagnostics.is_empty() {
+            Ok(default_return)
+        } else {
+            Ok(DocumentDiagnosticReportResult::Report(
+                DocumentDiagnosticReport::Full(RelatedFullDocumentDiagnosticReport {
+                    related_documents: None,
+                    full_document_diagnostic_report: FullDocumentDiagnosticReport {
+                        result_id: None,
+                        items: new_diagnostics,
+                    },
+                }),
+            ))
         }
     }
 }
 
-#[tokio::main]
-async fn main() {
-    let stdin = tokio::io::stdin();
-    let stdout = tokio::io::stdout();
+fn main() -> Result<(), Box<dyn Error>> {
+    let parser_opts = {
+        let cwd = current_dir()?;
+        let root = DiskFSRoot::new("default", cwd)?;
+        let vfs = DiskFS::new([root])?;
+        Parser::new(vfs)
+    };
 
-    let (service, socket) = LspService::new(|client| Backend {
-        client,
-        files: DashMap::new(),
-        semantic_map: DashMap::new(),
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+
+    runtime.block_on(async {
+        let stdin = tokio::io::stdin();
+        let stdout = tokio::io::stdout();
+
+        let (service, socket) = LspService::new(|client| Backend {
+            client,
+            files: DashMap::new(),
+            semantic_map: DashMap::new(),
+            parser_opts,
+        });
+
+        Server::new(stdin, stdout, socket).serve(service).await;
     });
 
-    Server::new(stdin, stdout, socket).serve(service).await;
+    Ok(())
 }

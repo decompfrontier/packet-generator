@@ -7,7 +7,7 @@ json FirstDescMst {
         doc "Total length of the data"
         optional #true
     }
-    
+
     field id type="i32::str" {
         key "4fYP5SZq"
         doc "TODO"
