@@ -111,7 +111,7 @@ impl Generator for CxxGenerator {
 
         let sorted_definitions = registry
             .sorted_definitions()
-            .map_err(GenerationError::CycleFound)?;
+            .map_err(|x| GenerationError::CycleFound(x.0))?;
 
         let symbols =
             symbols::SymbolTable::new(registry, &sorted_definitions, self.namespace.as_deref());

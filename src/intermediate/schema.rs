@@ -14,7 +14,8 @@ pub struct FieldAlreadyExistsError {}
 ///
 /// A instance of this type is completely useless by itself and must be used
 /// in the context of a [`DefinitionRegistry`](super::DefinitionRegistry).
-pub type DefinitionRef = NodeIndex;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DefinitionRef(pub(in crate::intermediate) NodeIndex);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NumberEncoding {
@@ -630,7 +631,7 @@ pub mod arbitrary {
 
     prop_compose! {
         pub fn arbitrary_definition_ref()(x in any::<usize>()) -> DefinitionRef {
-            DefinitionRef::new(x)
+            DefinitionRef(NodeIndex::new(x))
         }
     }
 

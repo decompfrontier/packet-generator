@@ -11,7 +11,6 @@ use std::{
 };
 
 use atomicow::CowArc;
-use petgraph::{algo::Cycle, graph::NodeIndex};
 
 use crate::intermediate::{DefinitionRegistry, schema::*};
 
@@ -101,7 +100,7 @@ pub enum GenerationError {
     /// There is a cycle between definitions in the
     /// [`DefinitionRegistry`].
     #[error("found a cycle in the definition registry: node #{0:?}")]
-    CycleFound(Cycle<NodeIndex>),
+    CycleFound(DefinitionRef),
 }
 
 /// Writes the generated sources to the files obtained from the generator,

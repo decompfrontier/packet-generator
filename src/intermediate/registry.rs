@@ -8,7 +8,6 @@ use super::schema::*;
 use miette::SourceSpan;
 use petgraph::algo::toposort;
 use petgraph::prelude::*;
-use petgraph::stable_graph::NodeIndices;
 
 use crate::intermediate::registry::sealed::RegistryState;
 use crate::kdl_parser::{Diagnostic, Diagnostics, SourceInfo};
@@ -22,6 +21,10 @@ pub enum RegistryError {
         field_span: SourceSpan,
     },
 }
+
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("found cycle")]
+pub struct DefinitionCycle(pub DefinitionRef);
 
 /// This function looks at which types the given `datatype`
 /// (related to one in [`Json::fields`]) are non-primitive
@@ -168,10 +171,6 @@ fn resolve_unknown_definitions(
     }
 }
 
-mod sealed {
-    pub trait RegistryState {}
-}
-
 /// Marker type that indicated that the [`DefinitionRegistry`] is
 /// incomplete/partial and may not be valid.
 #[derive(Debug)]
@@ -180,6 +179,10 @@ pub struct Partial;
 /// Marker type that indicates that the [`DefinitionRegistry`] _must_ be valid.
 #[derive(Debug)]
 pub struct Complete;
+
+mod sealed {
+    pub trait RegistryState {}
+}
 
 impl sealed::RegistryState for Partial {}
 
@@ -268,10 +271,10 @@ impl DefinitionRegistry<Partial> {
                 let this_def_idx = self
                     .names
                     .entry(Arc::clone(&json.name))
-                    .or_insert_with(|| self.definitions.add_node(definition));
+                    .or_insert_with(|| DefinitionRef(self.definitions.add_node(definition)));
 
                 for &dependency in &dependencies {
-                    self.definitions.add_edge(dependency, *this_def_idx, ());
+                    self.definitions.add_edge(dependency.0, this_def_idx.0, ());
                 }
 
                 *this_def_idx
@@ -279,7 +282,7 @@ impl DefinitionRegistry<Partial> {
 
             Definition::IntEnum(ref int_enum) => {
                 let name = Arc::clone(&int_enum.name);
-                let idx = self.definitions.add_node(definition);
+                let idx = DefinitionRef(self.definitions.add_node(definition));
                 self.names.insert(name, idx);
 
                 idx
@@ -287,7 +290,7 @@ impl DefinitionRegistry<Partial> {
 
             Definition::StringEnum(ref string_enum) => {
                 let name = Arc::clone(&string_enum.name);
-                let idx = self.definitions.add_node(definition);
+                let idx = DefinitionRef(self.definitions.add_node(definition));
                 self.names.insert(name, idx);
 
                 idx
@@ -347,7 +350,7 @@ impl DefinitionRegistry<Partial> {
         }
 
         for (source, destination) in &missing_edges {
-            self.definitions.add_edge(*source, *destination, ());
+            self.definitions.add_edge(source.0, destination.0, ());
         }
 
         Ok(DefinitionRegistry {
@@ -375,7 +378,7 @@ impl DefinitionRegistry<Complete> {
     /// from a (weak) reference [`DefinitionRef`].
     #[must_use]
     pub fn get(&self, definition_ref: DefinitionRef) -> &Definition {
-        &self.definitions[definition_ref]
+        &self.definitions[definition_ref.0]
     }
 
     /// Searches a [`Definition`] by `name` and returns both a (strong)
@@ -383,13 +386,12 @@ impl DefinitionRegistry<Complete> {
     pub fn find<S: AsRef<str>>(&self, name: S) -> Option<(&Definition, DefinitionRef)> {
         self.names
             .get(name.as_ref())
-            .map(|&idx| (&self.definitions[idx], idx))
+            .map(|&idx| (&self.definitions[idx.0], idx))
     }
 
     /// Returns an iterator over all definitions.
-    #[must_use]
-    pub fn all_definitions(&self) -> NodeIndices<'_, Definition> {
-        self.definitions.node_indices()
+    pub fn all_definitions(&self) -> impl Iterator<Item = DefinitionRef> {
+        self.definitions.node_indices().map(DefinitionRef)
     }
 
     /// Returns a topological sort of all the [`Definition`]s.
@@ -402,8 +404,11 @@ impl DefinitionRegistry<Complete> {
     /// Errors if the definitions have a cycle between each other;
     /// that is, if the internal dependency graph _is not_ a
     /// [Directed Acyclic Graph](https://en.wikipedia.org/wiki/Directed_acyclic_graph)).
-    pub fn sorted_definitions(&self) -> Result<Vec<NodeIndex>, petgraph::algo::Cycle<NodeIndex>> {
-        toposort(&self.definitions, None)
+    pub fn sorted_definitions(&self) -> Result<Vec<DefinitionRef>, DefinitionCycle> {
+        let vec = toposort(&self.definitions, None)
+            .map_err(|x| DefinitionCycle(DefinitionRef(x.node_id())))?;
+
+        Ok(vec.into_iter().map(DefinitionRef).collect())
     }
 
     #[must_use]
