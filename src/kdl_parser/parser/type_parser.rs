@@ -330,11 +330,11 @@ mod combinators {
                 cut_err(opt(parse_modifier).try_map(|modifiers| {
                     match modifiers {
                         None => Err(TypeError::error(format!(
-                            "integer-like type `{}` requires an encoding",
+                            "number-like type `{}` requires an encoding",
                             stringify!($type_name)
                         ))
                         .with_help(format!(
-                            "specify either {0}::int or {0}::str",
+                            "specify either {0}::num or {0}::str",
                             stringify!($type_name)
                         ))
                         .with_span(span.clone())
@@ -347,9 +347,10 @@ mod combinators {
                                     Modifier::Unnamed { name: "str", .. } => {
                                         Some(NumberEncoding::String)
                                     }
-                                    Modifier::Unnamed { name: "int", .. } => {
-                                        Some(NumberEncoding::Int)
-                                    }
+                                    Modifier::Unnamed {
+                                        name: "int" | "num",
+                                        ..
+                                    } => Some(NumberEncoding::Int),
                                     _ => None,
                                 })
                                 .next_back();
@@ -361,7 +362,7 @@ mod combinators {
                                     stringify!($type_name)
                                 ))
                                 .with_help(format!(
-                                    "specify one of `{0}::str` or `{0}::int`",
+                                    "specify one of `{0}::str` or `{0}::num`",
                                     stringify!($type_name)
                                 ))
                                 .with_span(span.clone())
@@ -430,7 +431,10 @@ mod combinators {
                         .iter()
                         .filter_map(|(modifier, _range)| match modifier {
                             Modifier::Unnamed { name: "str", .. } => Some(BoolEncoding::String),
-                            Modifier::Unnamed { name: "int", .. } => Some(BoolEncoding::Int),
+                            Modifier::Unnamed {
+                                name: "int" | "num",
+                                ..
+                            } => Some(BoolEncoding::Int),
                             _ => None,
                         })
                         .next_back();
@@ -486,16 +490,16 @@ mod combinators {
 
         fn error_on_python_datatype(custom_str: &str) -> Result<(), TypeError> {
             gen_error!(match custom_str,
-                (int -> i32::int),
+                (int -> i32::num),
                 (intstr -> i32::str),
-                (long -> i64::int),
+                (long -> i64::num),
                 (longstr -> i64::str),
-                (float -> f32::int),
+                (float -> f32::num),
                 (floatstr -> f32::str),
-                (double -> f64::int),
+                (double -> f64::num),
                 (doublestr -> f64::str),
-                (boolint -> bool::int),
-                (intbool -> bool::int),
+                (boolint -> bool::num),
+                (intbool -> bool::num),
                 (boolstr -> bool::str),
                 (strbool -> bool::str),
                 (commalist -> "[...]::sep(comma)"),
@@ -837,7 +841,7 @@ mod combinators {
                     Just("f32"),
                 ];
 
-                let intlike_encoding = prop_oneof![Just("int"), Just("str")];
+                let intlike_encoding = prop_oneof![Just("int"), Just("num"), Just("str")];
 
                 (intlikes, intlike_encoding, extra_mods!()).prop_map(|(outer, encoding, mods)| {
                     if mods.is_empty() {
@@ -852,6 +856,7 @@ mod combinators {
                 let bool_encoding = prop_oneof![
                     Just(None),
                     Just(Some(String::from("int"))),
+                    Just(Some(String::from("num"))),
                     Just(Some(String::from("str"))),
                 ];
 
