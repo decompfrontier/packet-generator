@@ -41,7 +41,8 @@ fn get_glz_mapper(
         DataType::F32 {
             encoding: NumberEncoding::Number,
         } => Ok(format!("glz_write_f32(&T::{name})")),
-        DataType::F64 => Ok(format!("glz_write_f64(&T::{name})")),
+        // DataType::F64 => Ok(format!("glz_write_f64(&T::{name})")),
+        DataType::F64 => todo!("We don't know if f64 is 80-bit or not."),
         DataType::Bool {
             encoding: BoolEncoding::String,
         } => Ok(format!("pkg::glaze::bool_as_string<&T::{name}>()")),

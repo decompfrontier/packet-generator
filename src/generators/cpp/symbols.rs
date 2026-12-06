@@ -28,13 +28,13 @@ use std::{collections::HashMap, sync::Arc};
 
 use stringcase::Caser;
 
-use crate::intermediate::{
-    DefinitionRegistry,
-    schema::{ArraySize, DataType, Definition, DefinitionEncoding, DefinitionRef, IntEnum},
+use crate::{
+    generators::cpp::TargetLayout,
+    intermediate::{
+        DefinitionRegistry,
+        schema::{ArraySize, DataType, Definition, DefinitionEncoding, DefinitionRef, IntEnum},
+    },
 };
-
-// TODO(anri): If needed we could implement actual target ABI layouting.
-const TARGET_POINTER_ALIGNMENT: usize = 8;
 
 pub struct Symbol {
     raw: Arc<str>,
@@ -81,6 +81,7 @@ pub struct SymbolTable {
     // namespace: Option<&'a String>,
     types: HashMap<DefinitionRef, Symbol>,
     fields: HashMap<(DefinitionRef, usize), Arc<str>>,
+    layout: TargetLayout,
 }
 
 impl SymbolTable {
@@ -88,10 +89,12 @@ impl SymbolTable {
         registry: &DefinitionRegistry,
         sorted_defs: &[DefinitionRef],
         namespace: Option<&str>,
+        layout: TargetLayout,
     ) -> Self {
         let mut table = Self {
             types: HashMap::with_capacity(registry.definition_count()),
             fields: HashMap::with_capacity(registry.definition_count()),
+            layout,
         };
 
         for &def in sorted_defs {
@@ -167,7 +170,7 @@ impl SymbolTable {
                             raw: Arc::clone(&raw),
                             type_name: format!("{raw}::Type").into(),
                             fqn,
-                            alignment: TARGET_POINTER_ALIGNMENT,
+                            alignment: table.layout.pointer_size,
                         },
                     );
 
@@ -213,7 +216,7 @@ impl SymbolTable {
             | DataType::StringArray {
                 size: ArraySize::Dynamic,
                 ..
-            } => TARGET_POINTER_ALIGNMENT,
+            } => self.layout.pointer_size,
 
             DataType::Array {
                 inner_type,

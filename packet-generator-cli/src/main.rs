@@ -136,6 +136,12 @@ fn main() -> Result<(), miette::Report> {
                     )
                     .with_field_order(options.order.into());
 
+                    let cxx_generator = if let Some(layout) = options.platform {
+                        cxx_generator.with_layout(layout.into())
+                    } else {
+                        cxx_generator
+                    };
+
                     let cxx_generator = if let Some(namespace) = options.namespace {
                         cxx_generator.with_namespace(namespace)
                     } else {

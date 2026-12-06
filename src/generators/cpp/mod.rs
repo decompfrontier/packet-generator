@@ -39,6 +39,76 @@ pub enum FieldOrder {
     Aligned,
 }
 
+/// The target platform layout to use.
+///
+/// Currently used for [`FieldOrder::Aligned`], but may be used for other stuff.
+#[derive(Debug, Clone, Copy)]
+pub struct TargetLayout {
+    pub pointer_size: usize,
+}
+
+impl TargetLayout {
+    pub const SYSV_X32: Self = Self { pointer_size: 4 };
+    pub const SYSV_X64: Self = Self { pointer_size: 8 };
+
+    pub const WIN_X32: Self = Self { pointer_size: 4 };
+    pub const WIN_X64: Self = Self { pointer_size: 8 };
+
+    pub const ANDROID_X32: Self = Self { pointer_size: 4 };
+    pub const ANDROID_X64: Self = Self { pointer_size: 8 };
+
+    pub const ARMHF: Self = Self { pointer_size: 4 };
+    pub const AARCH64: Self = Self { pointer_size: 8 };
+}
+
+impl Default for TargetLayout {
+    /// Returns the default platform used when compiling `packet-generator`.
+    fn default() -> Self {
+        #[cfg(all(windows, target_arch = "x86"))]
+        {
+            Self::WIN_X32
+        }
+
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            Self::WIN_X64
+        }
+
+        #[cfg(all(target_os = "android", target_arch = "x86"))]
+        {
+            Self::ANDROID_X32
+        }
+
+        #[cfg(all(target_os = "android", target_arch = "x86_64"))]
+        {
+            Self::ANDROID_X64
+        }
+
+        #[cfg(all(target_arch = "arm", target_os = "android"))]
+        {
+            Self::ARMHF
+        }
+
+        #[cfg(all(
+            target_arch = "aarch64",
+            any(target_os = "ios", target_os = "android", target_os = "macos")
+        ))]
+        {
+            Self::AARCH64
+        }
+
+        #[cfg(all(unix, target_arch = "x86"))]
+        {
+            Self::SYSV_X32
+        }
+
+        #[cfg(all(unix, target_arch = "x86_64"))]
+        {
+            Self::SYSV_X64
+        }
+    }
+}
+
 const AUTOGENERATION_NOTICE: &str = "
 // This file is auto-generated from a KDL specification by `packet-generator`.
 // Please do not modify this, but instead change the original definitions.";
@@ -55,6 +125,7 @@ pub struct CxxGenerator {
     testing_library: Option<TestingLibrary>,
     namespace: Option<String>,
     field_order: FieldOrder,
+    layout: TargetLayout,
     _private: (),
 }
 
@@ -66,12 +137,13 @@ impl Default for CxxGenerator {
 
 impl CxxGenerator {
     #[must_use]
-    pub const fn new(json_library: JSONLibrary, testing_library: Option<TestingLibrary>) -> Self {
+    pub fn new(json_library: JSONLibrary, testing_library: Option<TestingLibrary>) -> Self {
         Self {
             json_library,
             testing_library,
             namespace: None,
             field_order: FieldOrder::Source,
+            layout: TargetLayout::default(),
             _private: (),
         }
     }
@@ -85,6 +157,12 @@ impl CxxGenerator {
     #[must_use]
     pub const fn with_field_order(mut self, order: FieldOrder) -> Self {
         self.field_order = order;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_layout(mut self, layout: TargetLayout) -> Self {
+        self.layout = layout;
         self
     }
 }
@@ -113,8 +191,12 @@ impl Generator for CxxGenerator {
             .sorted_definitions()
             .map_err(|x| GenerationError::CycleFound(x.0))?;
 
-        let symbols =
-            symbols::SymbolTable::new(registry, &sorted_definitions, self.namespace.as_deref());
+        let symbols = symbols::SymbolTable::new(
+            registry,
+            &sorted_definitions,
+            self.namespace.as_deref(),
+            self.layout,
+        );
 
         let forward_definitions: Result<Vec<String>, _> = sorted_definitions
             .iter()
@@ -129,7 +211,7 @@ impl Generator for CxxGenerator {
 
                 Definition::IntEnum(_) => {
                     let Some(name) = symbols.query(def) else {
-                        unreachable!("The value should exist because we just found.")
+                        unreachable!("The value should exist because we just found it.")
                     };
 
                     Ok(format!("enum class {};", name.raw()))
@@ -254,7 +336,8 @@ fn convert_datatype<'a>(
 
         // Custom `float`/`double` to support C++20 floating point.
         DataType::F32 { .. } => Ok(Cow::Borrowed("pkg::float32")),
-        DataType::F64 => Ok(Cow::Borrowed("pkg::float64")),
+        // DataType::F64 => Ok(Cow::Borrowed("pkg::float64")),
+        DataType::F64 => todo!("We don't know if f64 is 80-bit or not."),
 
         DataType::Bool { .. } => Ok(Cow::Borrowed("bool")),
 
@@ -352,11 +435,6 @@ fn generate_json_cxx(
     def: DefinitionRef,
     field_order: FieldOrder,
 ) -> Result<String, GenerationError> {
-    // TODO(anri):
-    // Calculate the approximate sizes of the C++ types and re-order the fields
-    //   to pack them more efficiently, from largest to smallest.
-    // We could do this optimization because JSON has no ordering requirement.
-
     let mut fields: Vec<_> = json.fields_any_order().collect();
 
     if matches!(field_order, FieldOrder::Aligned) {

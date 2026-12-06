@@ -14,7 +14,7 @@ namespace pkg::glaze {
 #endif
 
 #if __STDCPP_FLOAT64_T__ > 0 // for compatibility with Clang for Android NDK
-    #define glz_write_f64(memptr) glz::write_float64<memptr>;
+    #define glz_write_f64(memptr) glz::write_float64<memptr>
 #else
     #define glz_write_f64(memptr) memptr
 #endif
