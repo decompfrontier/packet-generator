@@ -71,9 +71,17 @@ fn main() -> Result<(), miette::Report> {
 
     match args.command {
         cli::Command::DumpRepresentation { input } => {
-            let path = parser_opts.vfs().normalize_path(input).into_diagnostic()?;
+            let vfs = parser_opts.vfs();
 
-            let raw_parse = parser_opts.parse([path.as_path_ref()]);
+            let path = vfs.normalize_path(&input).into_diagnostic()?;
+
+            let disk_path = PathBuf::from(&input);
+
+            let raw_parse = if disk_path.is_dir() {
+                read_all_kdls_from_directory("cwd", Some(path.as_path_ref()), &parser_opts)?
+            } else {
+                parser_opts.parse([path.as_path_ref()])
+            };
 
             let (doc, diagnostics) = finalize_raw(raw_parse)?;
             diagnostics.print();
