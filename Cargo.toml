@@ -3,6 +3,7 @@ name = "packet-generator"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.87"
+license = "MPL-2.0"
 
 [workspace]
 members = ["packet-generator-cli", "tools/*", "vfs"]
@@ -15,7 +16,6 @@ bpaf = { version = "0.9.29", features = ["derive"] }
 atomicow = "1.2.0"
 itertools = "0.15.0"
 thiserror = "2.0.21"
-glob = "0.3.4"
 globset = "0.4"
 proptest = "1.11.0"
 rayon = "1.12.0"
@@ -43,7 +43,7 @@ indexmap = "2.14.2"
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }
-glob = { workspace = true }
+glob = "0.3.4"
 proptest = { workspace = true }
 
 [[bench]]

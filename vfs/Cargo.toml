@@ -2,6 +2,7 @@
 name = "vfs"
 version = "0.1.0"
 edition = "2024"
+license = "MPL-2.0"
 
 [dependencies]
 cap-std = "4.0.3"
