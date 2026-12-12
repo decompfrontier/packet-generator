@@ -55,26 +55,24 @@ json Main {
     }
     """
 
-    //
-    // example name="with optional string" """
-    // {
-    //     "inc2": {},
-    //     "inc3": {
-    //         "Inc2": {},
-    //     },
-    //     "sea": [1],
-    //     "a_map": {
-    //         "123": 123
-    //     },
-    //     "a_complex_map": {
-    //         "123": {
-    //             "a": "1.1,2.2"
-    //         }
-    //     },
-    //     "a_string": "foo"
-    // }
-    // """
-    //
+    example name="with optional string" """
+    {
+        "inc2": {},
+        "inc3": {
+            "Inc2": {}
+        },
+        "sea": [1],
+        "a_map": {
+            "123": 123
+        },
+        "a_complex_map": {
+            "123": {
+                "a": [1.1, 2.2]
+            }
+        },
+        "a_string": "foo"
+    }
+    """
 
     field included-2 type="Included2" {
         key "inc2"
