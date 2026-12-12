@@ -76,7 +76,7 @@ pub enum GenerationError {
     /// Use this when converting [`std::sync::Weak`] into [`std::sync::Arc`]
     /// through [`Weak::upgrade`](std::sync::Weak::upgrade).
     #[error(
-        "expired dependant type entry from type `{:#?}`; the registry may have been de-allocated",
+        "expired dependent type entry from type `{:#?}`; the registry may have been de-allocated",
         queried_from
     )]
     ExpiredRegistry {

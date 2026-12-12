@@ -4,7 +4,7 @@ int-enum GmeErrorFlags start=0 {
     doc "Flags of the error happend in the game."
 
     variant NoError {
-        doc "No error oncurred."
+        doc "No error occurred."
         value 0
     }
 
