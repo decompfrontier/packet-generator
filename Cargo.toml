@@ -40,6 +40,7 @@ kdl = "6.5.0"
 rayon = { workspace = true, optional = true }
 vfs = { workspace = true }
 indexmap = "2.14.2"
+const_format = "0.2.37"
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }
@@ -133,3 +134,4 @@ nursery = { level = "warn", priority = -3 }
 # The dependency is not used in the project itself.
 [target.'cfg(any())'.dependencies]
 ahash = { version = "0.8.15", optional = true }
+rustversion = { version = "1.0.6", optional = true }
