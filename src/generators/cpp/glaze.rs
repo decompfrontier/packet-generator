@@ -85,16 +85,12 @@ fn get_glz_mapper(
     }
 }
 
-pub(super) const fn preamble() -> &'static str {
-    "// Auto-generated Glaze definitions
+const PREAMBLE: &str = "// Auto-generated Glaze definitions
 #if __has_include(<glaze/glaze.hpp>)
 #include <pkgen_glaze_helpers.hpp>
-        "
-}
+        ";
 
-pub(super) const fn postamble() -> &'static str {
-    r#"#endif // __has_include(<glaze/glaze.hpp>)"#
-}
+const POSTAMBLE: &str = r#"#endif // __has_include(<glaze/glaze.hpp>)"#;
 
 pub(super) fn generate_json_cxx(
     registry: &DefinitionRegistry,
@@ -102,18 +98,14 @@ pub(super) fn generate_json_cxx(
     json: &Json,
     symbol_table: &SymbolTable,
 ) -> Result<String, GenerationError> {
-    let Some(struct_sym) = symbol_table.query(def) else {
-        unreachable!();
-    };
+    let struct_sym = symbol_table.query(def);
 
     let struct_fqn = struct_sym.fqn();
 
     let fields: String = json
         .fields_any_order()
         .map(|field| -> Result<String, GenerationError> {
-            let Some(field_name) = symbol_table.query_field(def, field.index) else {
-                unreachable!();
-            };
+            let field_name = symbol_table.query_field(def, field.index);
             let mapper = get_glz_mapper(field_name, &field.type_, registry)?;
             let key: &str = &field.key;
 
@@ -132,4 +124,21 @@ struct glz::meta<{struct_fqn}> {{
     );
 
     Ok(content)
+}
+
+pub(super) fn append_metadata_section<'a>(
+    content: &mut String,
+    metadata: impl Iterator<Item = &'a str>,
+) {
+    let metadata: Vec<_> = metadata.into_iter().collect();
+    if metadata.is_empty() {
+        return;
+    }
+
+    content.push_str(PREAMBLE);
+    for meta in metadata {
+        content.push_str(meta);
+        content.push_str("\n\n");
+    }
+    content.push_str(POSTAMBLE);
 }

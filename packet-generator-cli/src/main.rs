@@ -7,6 +7,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use std::{env::current_dir, path::PathBuf};
 
 use miette::{Context, IntoDiagnostic, miette};
+use packet_generator::generators::cpp::FileMode;
 use packet_generator::generators::write_sources;
 use packet_generator::kdl_parser::{Diagnostics, Document, Parser, RawParse};
 use packet_generator::{
@@ -17,7 +18,7 @@ use vfs::{DiskFS, DiskFSRoot, Vfs};
 
 use packet_generator_cli::read_all_kdls_from_directory;
 
-use crate::cli::CxxSerializer;
+use crate::cli::cxx::CxxSerializer;
 
 mod cli;
 
@@ -95,6 +96,7 @@ fn main() -> Result<(), miette::Report> {
             input,
             language,
             output_directory,
+            base_filename,
         } => {
             let output_directory = match output_directory.map(PathBuf::from) {
                 Some(v) => v,
@@ -148,6 +150,12 @@ fn main() -> Result<(), miette::Report> {
                         cxx_generator
                     };
 
+                    let cxx_generator = if options.multiple_headers {
+                        cxx_generator.with_file_mode(FileMode::MultipleHeaders)
+                    } else {
+                        cxx_generator.with_file_mode(FileMode::SingleHeader)
+                    };
+
                     Box::new(cxx_generator)
                 }
 
@@ -158,25 +166,27 @@ fn main() -> Result<(), miette::Report> {
                 }
             };
 
+            let base_filename = match base_filename.as_ref() {
+                Some(base_filename) => base_filename,
+                None => disk_path
+                    .file_stem()
+                    .ok_or_else(|| {
+                        miette!(
+                            "could not obtain file name from path `{}`",
+                            disk_path.display()
+                        )
+                    })?
+                    .to_str()
+                    .ok_or_else(|| {
+                        miette!(
+                            "file name `{}` is not a valid UTF-8 string",
+                            disk_path.display()
+                        )
+                    })?,
+            };
+
             let sources = generator
-                .generate(
-                    &definitions,
-                    disk_path
-                        .file_stem()
-                        .ok_or_else(|| {
-                            miette!(
-                                "could not obtain file name from path `{}`",
-                                disk_path.display()
-                            )
-                        })?
-                        .to_str()
-                        .ok_or_else(|| {
-                            miette!(
-                                "file name `{}` is not a valid UTF-8 string",
-                                disk_path.display()
-                            )
-                        })?,
-                )
+                .generate(&definitions, base_filename)
                 .into_diagnostic()
                 .wrap_err("could not generate sources")?;
 

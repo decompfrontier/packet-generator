@@ -411,6 +411,25 @@ impl DefinitionRegistry<Complete> {
         Ok(vec.into_iter().map(DefinitionRef).collect())
     }
 
+    /// Given a [`DefinitionRef`], returns its dependencies, that is, the types
+    /// it makes use of.
+    pub fn dependencies_of(
+        &self,
+        definition: DefinitionRef,
+    ) -> impl Iterator<Item = DefinitionRef> {
+        self.definitions
+            .neighbors_directed(definition.0, Direction::Incoming)
+            .map(DefinitionRef)
+    }
+
+    /// Given a [`DefinitionRef`], returns its dependants, that is the types
+    /// that use it.
+    pub fn dependants_of(&self, definition: DefinitionRef) -> impl Iterator<Item = DefinitionRef> {
+        self.definitions
+            .neighbors_directed(definition.0, Direction::Outgoing)
+            .map(DefinitionRef)
+    }
+
     #[must_use]
     pub fn definition_count(&self) -> usize {
         self.definitions.node_count()

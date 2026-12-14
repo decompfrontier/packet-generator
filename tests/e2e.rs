@@ -11,7 +11,7 @@ use std::{
 use packet_generator::{
     generators::{
         Generator,
-        cpp::{self, CxxGenerator},
+        cpp::{self, CxxGenerator, FileMode},
         write_sources,
     },
     intermediate::DefinitionRegistry,
@@ -49,7 +49,7 @@ fn create_file(path: impl AsRef<Path>, content: &str) {
         .expect("FS must write bytes");
 }
 
-fn generic_e2e_cxx_glaze_harness(path_entrypoint: PathBuf, test_name: &str) {
+fn generic_e2e_cxx_glaze_harness(path_entrypoint: PathBuf, test_name: &str, file_mode: FileMode) {
     let glaze_version = std::env::var("GLAZE_VERSION").unwrap_or_else(|_| String::from("v9.1.0"));
 
     let (defs, _) = setup_e2e_registry(path_entrypoint);
@@ -62,7 +62,8 @@ fn generic_e2e_cxx_glaze_harness(path_entrypoint: PathBuf, test_name: &str) {
     let generator = CxxGenerator::new(
         cpp::JSONLibrary::Glaze,
         Some(cpp::TestingLibrary::GoogleTest),
-    );
+    )
+    .with_file_mode(file_mode);
 
     let sources = generator
         .generate(&defs, "main")
@@ -70,7 +71,24 @@ fn generic_e2e_cxx_glaze_harness(path_entrypoint: PathBuf, test_name: &str) {
 
     write_sources(&generation_basepath, &sources).expect("should be able to generate sources");
 
-    // create_file(generation_basepath.join(&source.filename), &source.content);
+    let test_sources = sources
+        .iter()
+        .filter(|source| source.filename.extension().is_some_and(|ext| ext == "cpp"))
+        .map(|source| source.filename.to_string_lossy().replace('\\', "/"))
+        .collect::<Vec<_>>()
+        .join("\n    ");
+
+    let header_includes = sources
+        .iter()
+        .filter(|source| source.filename.extension().is_some_and(|ext| ext == "hpp"))
+        .map(|source| {
+            format!(
+                "#include \"{}\"",
+                source.filename.to_string_lossy().replace('\\', "/")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
 
     {
         // this should be enough as cmake should be clever
@@ -115,7 +133,8 @@ endif()
 add_subdirectory("${{CMAKE_CURRENT_SOURCE_DIR}}/../../assets/runtime/cpp" "${{CMAKE_CURRENT_BINARY_DIR}}/pkgen")
 
 add_executable(${{PROJECT_NAME}}
-    main_test.cpp
+    main.cpp
+    {test_sources}
 )
 target_link_libraries(${{PROJECT_NAME}} PRIVATE glaze::glaze pkgen_cpp GTest::gtest_main)
 target_compile_features(${{PROJECT_NAME}} PUBLIC cxx_std_23)
@@ -132,13 +151,10 @@ enable_testing()
 
     {
         let main_cpp_content = format!(
-            r#"
-#include "{}"
+            r#"{header_includes}
 
-int main() {{
-    // Intentionally empty, let the compiler check the headers.
-}}"#,
-            sources[0].filename.display(),
+// Intentionally empty, let the compiler check the headers.
+"#
         );
 
         create_file(generation_basepath.join("main.cpp"), &main_cpp_content);
@@ -207,10 +223,33 @@ fn e2e_can_compile_cxx_glaze_stresstest() {
     generic_e2e_cxx_glaze_harness(
         PathBuf::from_iter(["tests", "defs", "main.kdl"]),
         "generic-definitions",
+        FileMode::MultipleHeaders,
+    );
+}
+
+#[test]
+fn e2e_can_compile_cxx_glaze_single_header() {
+    generic_e2e_cxx_glaze_harness(
+        PathBuf::from_iter(["tests", "defs", "main.kdl"]),
+        "generic-definitions-single-header",
+        FileMode::SingleHeader,
     );
 }
 
 #[test]
 fn e2e_can_compile_cxx_glaze_brave_frontier() {
-    generic_e2e_cxx_glaze_harness(PathBuf::from_iter(["assets", "all.kdl"]), "brave-frontier");
+    generic_e2e_cxx_glaze_harness(
+        PathBuf::from_iter(["assets", "all.kdl"]),
+        "brave-frontier",
+        FileMode::MultipleHeaders,
+    );
+}
+
+#[test]
+fn e2e_can_compile_cxx_glaze_brave_frontier_single_header() {
+    generic_e2e_cxx_glaze_harness(
+        PathBuf::from_iter(["assets", "all.kdl"]),
+        "brave-frontier-single-header",
+        FileMode::SingleHeader,
+    );
 }

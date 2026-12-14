@@ -7,6 +7,7 @@ mod gtest;
 mod symbols;
 
 use atomicow::CowArc;
+use const_format::formatcp;
 use itertools::Itertools;
 
 #[cfg(feature = "parallel")]
@@ -22,6 +23,17 @@ use crate::intermediate::{DefinitionRegistry, schema::*};
 pub enum JSONLibrary {
     Glaze,
     // Simdjson
+}
+
+/// Specifies if the C++ generator must generate one header with all definitions
+/// or multiple different headers.
+#[derive(Debug, Clone, Copy)]
+pub enum FileMode {
+    /// Generates a single header.
+    SingleHeader,
+
+    /// Generates multiple headers.
+    MultipleHeaders,
 }
 
 /// The testing library to use for generating end-to-end roundtrip tests.
@@ -113,6 +125,17 @@ const AUTOGENERATION_NOTICE: &str = "
 // This file is auto-generated from a KDL specification by `packet-generator`.
 // Please do not modify this, but instead change the original definitions.";
 
+const HEADER: &str = formatcp!(
+    r#"
+#pragma once
+
+#include <pkgen_helpers.hpp>
+
+{AUTOGENERATION_NOTICE}
+
+"#
+);
+
 const TAB: &str = "    ";
 
 fn split_documentation(doc: &str, indent_level: usize) -> String {
@@ -126,6 +149,7 @@ pub struct CxxGenerator {
     namespace: Option<String>,
     field_order: FieldOrder,
     layout: TargetLayout,
+    file_mode: FileMode,
     _private: (),
 }
 
@@ -144,6 +168,7 @@ impl CxxGenerator {
             namespace: None,
             field_order: FieldOrder::Source,
             layout: TargetLayout::default(),
+            file_mode: FileMode::MultipleHeaders,
             _private: (),
         }
     }
@@ -165,6 +190,249 @@ impl CxxGenerator {
         self.layout = layout;
         self
     }
+
+    #[must_use]
+    pub const fn with_file_mode(mut self, file_mode: FileMode) -> Self {
+        self.file_mode = file_mode;
+        self
+    }
+
+    fn append_namespaced(&self, content: &mut String, string: &str) {
+        if let Some(ref namespace_name) = self.namespace {
+            let _ignored = writeln!(content, "namespace {namespace_name} {{");
+        }
+
+        content.push_str(string);
+
+        if let Some(ref namespace_name) = self.namespace {
+            let _ignored = writeln!(content, "}} // {namespace_name}");
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct DefinitionOutput {
+    body: String,
+    extra: Option<String>,
+}
+
+fn generate_definition(
+    generator: &CxxGenerator,
+    registry: &DefinitionRegistry,
+    symbols: &SymbolTable,
+    definition: DefinitionRef,
+) -> Result<DefinitionOutput, GenerationError> {
+    let def = registry.get(definition);
+
+    let body = match def {
+        Definition::Json(json) => {
+            generate_json_cxx(registry, symbols, json, definition, generator.field_order)?
+        }
+
+        Definition::IntEnum(int_enum) => generate_int_enum_cxx(symbols, int_enum, definition)?,
+
+        Definition::StringEnum(str_enum) => generate_str_enum_cxx(symbols, str_enum, definition)?,
+    };
+
+    let extra = match (generator.json_library, def) {
+        (JSONLibrary::Glaze, Definition::Json(json)) => Some(glaze::generate_json_cxx(
+            registry, definition, json, symbols,
+        )?),
+        (_, _) => None,
+    };
+
+    Ok(DefinitionOutput { body, extra })
+}
+
+fn generate_forward_declarations<'a>(
+    registry: &'a DefinitionRegistry,
+    sorted_definitions: impl Iterator<Item = &'a DefinitionRef>,
+    symbols: &SymbolTable,
+) -> impl Iterator<Item = String> {
+    sorted_definitions.filter_map(|&def| match registry.get(def) {
+        Definition::Json(_) => {
+            let name = symbols.query(def);
+
+            Some(format!("struct {};", name.raw()))
+        }
+
+        Definition::IntEnum(_) => {
+            let name = symbols.query(def);
+
+            Some(format!("enum class {};", name.raw()))
+        }
+
+        Definition::StringEnum(_) => None,
+    })
+}
+
+fn generate_tests<'a>(
+    generator: &CxxGenerator,
+    registry: &'a DefinitionRegistry,
+    symbols: &SymbolTable,
+    sorted_definitions: impl Iterator<Item = &'a DefinitionRef>,
+    initial_filename: &str,
+) -> Result<Vec<GeneratedSource>, GenerationError> {
+    match (generator.json_library, generator.testing_library) {
+        (JSONLibrary::Glaze, Some(TestingLibrary::GoogleTest)) => match generator.file_mode {
+            FileMode::SingleHeader => generate_single_header_tests(
+                registry,
+                symbols,
+                sorted_definitions,
+                initial_filename,
+            ),
+
+            FileMode::MultipleHeaders => generate_multiple_header_tests(
+                registry,
+                symbols,
+                sorted_definitions,
+                initial_filename,
+            ),
+        },
+
+        (JSONLibrary::Glaze, None) => Ok(vec![]),
+    }
+}
+
+fn generate_single_header_tests<'a>(
+    registry: &'a DefinitionRegistry,
+    symbols: &SymbolTable,
+    sorted_definitions: impl Iterator<Item = &'a DefinitionRef>,
+    initial_filename: &str,
+) -> Result<Vec<GeneratedSource>, GenerationError> {
+    let Some(content) = gtest::generate_glaze_test_file(
+        registry,
+        sorted_definitions,
+        symbols,
+        &[format!("{initial_filename}.hpp")],
+    )?
+    else {
+        return Ok(vec![]);
+    };
+
+    Ok(vec![GeneratedSource {
+        filename: PathBuf::from(format!("{initial_filename}_test.cpp")),
+        content,
+    }])
+}
+
+fn generate_multiple_header_tests<'a>(
+    registry: &'a DefinitionRegistry,
+    symbols: &SymbolTable,
+    sorted_definitions: impl Iterator<Item = &'a DefinitionRef>,
+    initial_filename: &str,
+) -> Result<Vec<GeneratedSource>, GenerationError> {
+    let mut sources = Vec::new();
+
+    for &definition in sorted_definitions {
+        let symbol = symbols.query(definition);
+
+        let Some(content) = gtest::generate_glaze_test_file(
+            registry,
+            std::iter::once(&definition),
+            symbols,
+            &[symbol.header_filename()],
+        )?
+        else {
+            continue;
+        };
+
+        sources.push(GeneratedSource {
+            filename: PathBuf::from_iter([
+                initial_filename.to_owned(),
+                format!("{}_test.cpp", symbol.raw()),
+            ]),
+            content,
+        });
+    }
+
+    Ok(sources)
+}
+
+fn generate_single_header_file(
+    generator: &CxxGenerator,
+    registry: &DefinitionRegistry,
+    symbols: &SymbolTable,
+    sorted_definitions: &[DefinitionRef],
+    initial_filename: &str,
+) -> Result<Vec<GeneratedSource>, GenerationError> {
+    let mut content = String::from(HEADER);
+
+    let outputs = sorted_definitions
+        .iter()
+        .map(|&definition| generate_definition(generator, registry, symbols, definition))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let declarations =
+        generate_forward_declarations(registry, sorted_definitions.iter(), symbols).join("\n\n");
+
+    let body = outputs
+        .iter()
+        .map(|output| output.body.as_str())
+        .join("\n\n\n");
+
+    generator.append_namespaced(&mut content, &format!("{declarations}\n\n{body}"));
+    content.push_str("\n\n");
+
+    match generator.json_library {
+        JSONLibrary::Glaze => glaze::append_metadata_section(
+            &mut content,
+            outputs.iter().filter_map(|output| output.extra.as_deref()),
+        ),
+    }
+
+    let sources = vec![GeneratedSource {
+        filename: PathBuf::from(format!("{}.hpp", initial_filename)),
+        content,
+    }];
+
+    Ok(sources)
+}
+
+fn generate_multiple_header_files(
+    generator: &CxxGenerator,
+    registry: &DefinitionRegistry,
+    symbols: &SymbolTable,
+    sorted_definitions: &[DefinitionRef],
+    initial_filename: &str,
+) -> Result<Vec<GeneratedSource>, GenerationError> {
+    sorted_definitions
+        .iter()
+        .map(|&definition| -> Result<GeneratedSource, _> {
+            let output = generate_definition(generator, registry, symbols, definition)?;
+            let symbol = symbols.query(definition);
+
+            let mut content = String::from(HEADER);
+
+            for header in registry
+                .dependencies_of(definition)
+                .map(|dependency| symbols.query(dependency).header_filename())
+                .sorted()
+            {
+                let _ignored = writeln!(content, "#include \"{header}\"");
+            }
+
+            generator.append_namespaced(&mut content, &output.body);
+            content.push_str("\n\n");
+
+            match generator.json_library {
+                JSONLibrary::Glaze => {
+                    glaze::append_metadata_section(
+                        &mut content,
+                        output.extra.iter().map(std::convert::AsRef::as_ref),
+                    );
+                }
+            }
+
+            Ok(GeneratedSource {
+                filename: PathBuf::from_iter([
+                    String::from(initial_filename),
+                    symbol.header_filename(),
+                ]),
+                content,
+            })
+        })
+        .collect()
 }
 
 impl Generator for CxxGenerator {
@@ -173,20 +441,6 @@ impl Generator for CxxGenerator {
         registry: &DefinitionRegistry,
         initial_filename: &str,
     ) -> Result<Vec<GeneratedSource>, GenerationError> {
-        let mut content = format!(
-            r#"#pragma once
-
-#include <pkgen_helpers.hpp>
-
-{AUTOGENERATION_NOTICE}
-
-"#
-        );
-
-        if let Some(ref namespace_name) = self.namespace {
-            let _ignored = writeln!(content, "namespace {namespace_name} {{");
-        }
-
         let sorted_definitions = registry
             .sorted_definitions()
             .map_err(|x| GenerationError::CycleFound(x.0))?;
@@ -198,95 +452,32 @@ impl Generator for CxxGenerator {
             self.layout,
         );
 
-        let forward_definitions: Result<Vec<String>, _> = sorted_definitions
-            .iter()
-            .map(|&def| match registry.get(def) {
-                Definition::Json(_) => {
-                    let Some(name) = symbols.query(def) else {
-                        unreachable!("The value should exist because we just found it.")
-                    };
+        let mut sources = match self.file_mode {
+            FileMode::SingleHeader => generate_single_header_file(
+                self,
+                registry,
+                &symbols,
+                &sorted_definitions,
+                initial_filename,
+            ),
 
-                    Ok(format!("struct {};", name.raw()))
-                }
+            FileMode::MultipleHeaders => generate_multiple_header_files(
+                self,
+                registry,
+                &symbols,
+                &sorted_definitions,
+                initial_filename,
+            ),
+        }?;
 
-                Definition::IntEnum(_) => {
-                    let Some(name) = symbols.query(def) else {
-                        unreachable!("The value should exist because we just found it.")
-                    };
-
-                    Ok(format!("enum class {};", name.raw()))
-                }
-
-                Definition::StringEnum(string_enum) => {
-                    generate_str_enum_cxx(&symbols, string_enum, def)
-                }
-            })
-            .collect();
-
-        content.push_str(&forward_definitions?.join("\n\n"));
-        content.push_str("\n\n");
-
-        let generated_sources: Result<Vec<String>, _> = sorted_definitions
-            .iter()
-            .filter_map(|&def| match registry.get(def) {
-                Definition::Json(json) => Some(generate_json_cxx(
-                    registry,
-                    &symbols,
-                    json,
-                    def,
-                    self.field_order,
-                )),
-                Definition::IntEnum(int_enum) => {
-                    Some(generate_int_enum_cxx(&symbols, int_enum, def))
-                }
-                Definition::StringEnum(_string_enum) => None,
-            })
-            .collect();
-
-        content.push_str(&generated_sources?.join("\n\n"));
-        content.push_str("\n\n");
-
-        if let Some(ref namespace_name) = self.namespace {
-            let _ignored = writeln!(content, "}} // namespace {namespace_name}");
-        }
-
-        match self.json_library {
-            JSONLibrary::Glaze => {
-                content.push_str(glaze::preamble());
-
-                for &def in &sorted_definitions {
-                    if let Definition::Json(json) = registry.get(def) {
-                        let content_string =
-                            glaze::generate_json_cxx(registry, def, json, &symbols)?;
-                        content.push_str(&content_string);
-                        content.push_str("\n\n");
-                    }
-                }
-
-                content.push_str(glaze::postamble());
-            }
-        }
-
-        let mut sources = vec![GeneratedSource {
-            filename: PathBuf::from(format!("{}.hpp", initial_filename)),
-            content,
-        }];
-
-        match (self.json_library, self.testing_library) {
-            (JSONLibrary::Glaze, Some(TestingLibrary::GoogleTest)) => {
-                sources.push(GeneratedSource {
-                    filename: PathBuf::from(format!("{initial_filename}_test.cpp")),
-                    content: gtest::generate_glaze_test_file(
-                        registry,
-                        &sorted_definitions,
-                        &symbols,
-                        initial_filename,
-                    )?,
-                });
-            }
-
-            (JSONLibrary::Glaze, None) => {}
-        }
+        // Include tests.
+        sources.extend(generate_tests(
+            self,
+            registry,
+            &symbols,
+            sorted_definitions.iter(),
+            initial_filename,
+        )?);
 
         Ok(sources)
     }
@@ -396,9 +587,7 @@ fn convert_datatype<'a>(
             definition: weak,
             encoding: DefinitionEncoding::Native,
         } => {
-            let Some(sym) = symbols.query(*weak) else {
-                unreachable!();
-            };
+            let sym = symbols.query(*weak);
 
             Ok(sym.type_name().into())
         }
@@ -413,9 +602,7 @@ fn convert_datatype<'a>(
 
         DataType::Unknown { name: other, .. } => match registry.find(other) {
             Some((_definition, idx)) => {
-                let Some(sym) = symbols.query(idx) else {
-                    unreachable!();
-                };
+                let sym = symbols.query(idx);
 
                 Ok(sym.type_name().into())
             }
@@ -464,9 +651,7 @@ fn generate_json_cxx(
                 datatype = Cow::Owned(format!("std::optional<{datatype}>"));
             }
 
-            let Some(name) = symbols.query_field(def, field.index) else {
-                unreachable!();
-            };
+            let name = symbols.query_field(def, field.index);
 
             let doc = split_documentation(&field.doc, 0);
 
@@ -478,9 +663,7 @@ fn generate_json_cxx(
         })
         .process_results(|mut x| x.join("\n"))?;
 
-    let Some(struct_name) = symbols.query(def) else {
-        unreachable!();
-    };
+    let struct_name = symbols.query(def);
 
     let struct_name = struct_name.raw();
 
@@ -504,9 +687,7 @@ fn generate_int_enum_cxx(
 ) -> Result<String, GenerationError> {
     let start = int_enum.start;
 
-    let Some(enum_sym) = symbols.query(def) else {
-        unreachable!()
-    };
+    let enum_sym = symbols.query(def);
 
     let enum_name = enum_sym.raw();
 
@@ -515,9 +696,7 @@ fn generate_int_enum_cxx(
     let first_variant = variants_iter
         .next()
         .map(|variant| {
-            let Some(name) = symbols.query_field(def, variant.index) else {
-                unreachable!()
-            };
+            let name = symbols.query_field(def, variant.index);
 
             let start = variant.value.unwrap_or(start);
             let doc = split_documentation(&variant.doc, 1);
@@ -528,9 +707,7 @@ fn generate_int_enum_cxx(
 
     let variants_str = variants_iter
         .map(|variant| {
-            let Some(name) = symbols.query_field(def, variant.index) else {
-                unreachable!()
-            };
+            let name = symbols.query_field(def, variant.index);
 
             let maybe_val = variant.value.map(|v| format!(" = {v}")).unwrap_or_default();
             let doc = split_documentation(&variant.doc, 1);
@@ -557,18 +734,14 @@ fn generate_str_enum_cxx(
     str_enum: &StringEnum,
     def: DefinitionRef,
 ) -> Result<String, GenerationError> {
-    let Some(sym) = symbols.query(def) else {
-        unreachable!();
-    };
+    let sym = symbols.query(def);
 
     let name = sym.raw();
 
     let variants = str_enum
         .sorted_variants()
         .map(|variant| {
-            let Some(name) = symbols.query_field(def, variant.index) else {
-                unreachable!();
-            };
+            let name = symbols.query_field(def, variant.index);
 
             let doc = split_documentation(&variant.doc, 1);
             let val = &variant.value;

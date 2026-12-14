@@ -56,6 +56,11 @@ impl Symbol {
         &self.raw
     }
 
+    /// File name of the header generated for this symbol.
+    pub fn header_filename(&self) -> String {
+        format!("{}.hpp", self.raw())
+    }
+
     pub const fn alignment(&self) -> usize {
         self.alignment
     }
@@ -187,12 +192,22 @@ impl SymbolTable {
         table
     }
 
-    pub fn query(&self, def: DefinitionRef) -> Option<&Symbol> {
-        self.types.get(&def)
+    pub fn query(&self, def: DefinitionRef) -> &Symbol {
+        if let Some(sym) = self.types.get(&def) {
+            sym
+        } else {
+            unreachable!("The definition `{def:?}` must've been added to the registry!");
+        }
     }
 
-    pub fn query_field(&self, def: DefinitionRef, index: usize) -> Option<&str> {
-        self.fields.get(&(def, index)).map(AsRef::as_ref)
+    pub fn query_field(&self, def: DefinitionRef, index: usize) -> &str {
+        if let Some(sym) = self.fields.get(&(def, index)).map(AsRef::as_ref) {
+            sym
+        } else {
+            unreachable!(
+                "The field at index #{index} of definition `{def:?}` must've been added to the registry!"
+            );
+        }
     }
 
     pub fn alignment_of(&self, datatype: &DataType) -> usize {
