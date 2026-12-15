@@ -21,8 +21,6 @@ const EXAMPLE_SHOULD_FAIL_PROPERTY: &str = "should-fail";
 
 const FIELD_DEFINITION: &str = "field";
 
-const TRANSPARENT_PROPERTY_NAME: &str = "transparent";
-
 pub fn parse_data_definition(
     definition: &KdlNode,
     source_code: &Arc<SourceInfo>,
@@ -295,12 +293,7 @@ fn parse_field(
         ErrorContext {
             source_info: Arc::clone(source_code),
             context: format!("field definition `{data_name}::{field_node}`").into(),
-            not_found_help: Some(
-                format!(
-                    "specify child `{KEY_CHILD} \"foobar\"` or `{KEY_CHILD} {TRANSPARENT_PROPERTY_NAME}=#true`"
-                )
-                .into(),
-            ),
+            not_found_help: Some(format!("specify child `{KEY_CHILD} \"foobar\"`").into()),
             wrong_type_help: None,
         },
     )?;
