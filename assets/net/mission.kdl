@@ -1,6 +1,6 @@
 json MissionBreakInfo {
     doc "TODO"
-    
+
     field serial_id type="str" {
         key "k9cxD7Ba"
         doc "TODO"

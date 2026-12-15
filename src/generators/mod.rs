@@ -5,21 +5,19 @@
 //! packets in a given language.
 
 use std::{
-    borrow::Cow,
     fmt::Debug,
     io::Write,
     path::{Path, PathBuf},
 };
 
 use atomicow::CowArc;
-use petgraph::{algo::Cycle, graph::NodeIndex};
 
 use crate::intermediate::{DefinitionRegistry, schema::*};
 
-mod cpp;
+pub mod cpp;
 pub mod utils;
 
-pub use cpp::{CxxGenerator, GlazeGenerator};
+pub use cpp::CxxGenerator;
 
 #[derive(Debug, Clone)]
 pub struct GeneratedSource {
@@ -28,7 +26,12 @@ pub struct GeneratedSource {
 }
 
 pub trait Generator {
+    /// Generates one or more source files from the given registry.
+    ///
     /// # Errors
+    ///
+    /// Returns [`GenerationError`] if there was a problem generating the
+    /// source.
     fn generate(
         &self,
         registry: &DefinitionRegistry,
@@ -63,32 +66,6 @@ pub trait Generator {
     }
 }
 
-pub trait WithAddons {
-    fn add_addon<T>(&mut self, addon: T)
-    where
-        T: Addon<For = Self> + 'static,
-        Self: Sized;
-}
-
-pub trait Addon: Debug {
-    type For;
-
-    fn preamble(&self, _registry: &DefinitionRegistry) -> Option<Cow<'static, str>> {
-        None
-    }
-
-    fn content(
-        &self,
-        _registry: &DefinitionRegistry,
-    ) -> Option<Result<Cow<'static, str>, GenerationError>> {
-        None
-    }
-
-    fn postamble(&self, _registry: &DefinitionRegistry) -> Option<Cow<'static, str>> {
-        None
-    }
-}
-
 /// Error type concerning problem when generating source files.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum GenerationError {
@@ -99,7 +76,7 @@ pub enum GenerationError {
     /// Use this when converting [`std::sync::Weak`] into [`std::sync::Arc`]
     /// through [`Weak::upgrade`](std::sync::Weak::upgrade).
     #[error(
-        "expired dependant type entry from type `{:#?}`; the registry may have been de-allocated",
+        "expired dependent type entry from type `{:#?}`; the registry may have been de-allocated",
         queried_from
     )]
     ExpiredRegistry {
@@ -123,7 +100,7 @@ pub enum GenerationError {
     /// There is a cycle between definitions in the
     /// [`DefinitionRegistry`].
     #[error("found a cycle in the definition registry: node #{0:?}")]
-    CycleFound(Cycle<NodeIndex>),
+    CycleFound(DefinitionRef),
 }
 
 /// Writes the generated sources to the files obtained from the generator,
@@ -162,10 +139,9 @@ pub fn write_sources(
 
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, sync::Arc};
+    use std::sync::Arc;
 
     use crate::kdl_parser::SourceInfo;
 
@@ -186,7 +162,7 @@ mod tests {
     fn generator_can_read_json_name() {
         let generator = MockGenerator {};
         let definition = Json::new(
-            "Foo".into(),
+            "Foo",
             0,
             "a".into(),
             Arc::new(SourceInfo {
@@ -220,13 +196,7 @@ mod tests {
     fn generator_can_read_int_enum_name() {
         let generator = MockGenerator {};
 
-        let definition = IntEnum {
-            index: 0,
-            name: "Foo".into(),
-            doc: "a".into(),
-            start: 0,
-            variants: BTreeSet::new(),
-        };
+        let definition = IntEnum::new("Foo", 0, "a", 0);
 
         assert_eq!(generator.int_enum_name(&definition).as_ref(), "Foo");
     }
@@ -249,12 +219,7 @@ mod tests {
     fn generator_can_read_string_enum_name() {
         let generator = MockGenerator {};
 
-        let definition = StringEnum {
-            index: 0,
-            name: "Foo".into(),
-            doc: "a".into(),
-            variants: BTreeSet::new(),
-        };
+        let definition = StringEnum::new("Foo", 0, "a");
 
         assert_eq!(generator.string_enum_name(&definition).as_ref(), "Foo");
     }

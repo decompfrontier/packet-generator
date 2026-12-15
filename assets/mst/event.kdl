@@ -1,6 +1,6 @@
 json GeneralEventMst {
     doc "TODO"
-    
+
     field event_id type="i32::str" {
         doc "TODO"
         key "v80VfcXr"

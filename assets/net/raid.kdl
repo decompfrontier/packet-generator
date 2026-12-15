@@ -1,7 +1,7 @@
 
 json RaidUserInfo {
     doc "TODO"
-    
+
     field unk1 type="i32::str" {
         key "7x3pPB2C"
         doc "TODO"

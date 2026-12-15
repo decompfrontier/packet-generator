@@ -1,19 +1,15 @@
 //! Schema of the KDL files.
 
-use std::{
-    collections::BTreeSet, fmt::Display, num::NonZeroUsize, path::PathBuf, str::FromStr, sync::Arc,
-};
+use std::{fmt::Display, num::NonZeroUsize, str::FromStr, sync::Arc};
 
 mod validator;
 
 use miette::SourceSpan;
 
-use crate::kdl_parser::{Diagnostic, Document, SourceInfo};
+use crate::kdl_parser::{Diagnostic, Diagnostics, Document, SourceInfo};
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct RawDocument {
-    pub filepath: Option<PathBuf>,
-
     pub json_definitions: Vec<JsonDefinition>,
 
     pub http_definitions: Vec<HTTPDefinition>,
@@ -30,14 +26,21 @@ impl RawDocument {
     ///
     /// Returns `Err` if after this post-processing the [`Document`] is still
     /// not valid.
-    #[allow(clippy::result_large_err)]
-    pub const fn finalize(self) -> Result<Document, Diagnostic> {
-        validator::validate(self)
+    pub fn finalize(self) -> Result<Document, Diagnostics> {
+        validator::validate(self).map_err(Diagnostics::from)
+    }
+
+    /// Extends this [`RawDocument`] with another one.
+    ///
+    /// Does not check for uniqueness of definitions.
+    pub(crate) fn extend(&mut self, other: Self) {
+        self.json_definitions.extend(other.json_definitions);
+        self.enum_definitions.extend(other.enum_definitions);
+        self.http_definitions.extend(other.http_definitions);
     }
 }
 
 #[derive(Debug)]
-#[allow(dead_code)]
 pub enum EnumDefinition {
     StringEnum(StringEnumDefinition),
 
@@ -73,30 +76,34 @@ pub struct StringEnumInner {
     pub value: String,
 }
 
-impl From<StringEnumDefinition> for crate::intermediate::schema::StringEnum {
-    fn from(value: StringEnumDefinition) -> Self {
+impl TryFrom<StringEnumDefinition> for crate::intermediate::schema::StringEnum {
+    type Error = Diagnostic;
+
+    fn try_from(value: StringEnumDefinition) -> Result<Self, Self::Error> {
         use crate::intermediate::schema::StringEnumVariant;
 
-        let mut members = BTreeSet::new();
+        let mut ret = Self::new(value.name, value.index, value.doc);
 
-        for variant in value.variants.as_slice() {
+        for variant in value.variants {
             let name: Arc<str> = variant.name.clone().into();
-            let doc = variant.doc.clone();
-            let val = variant.value.clone();
-            members.insert(StringEnumVariant {
+            let doc = variant.doc;
+            let val = variant.value;
+            if !ret.add_variant(StringEnumVariant {
                 name,
                 doc,
                 value: val,
                 index: variant.index,
-            });
+            }) {
+                let diag = Diagnostic::error(
+                    variant.source_info,
+                    variant.span,
+                    format!("found duplicate str-enum variant `{}`", variant.name),
+                );
+                return Err(diag);
+            }
         }
 
-        Self {
-            index: value.index,
-            name: value.name,
-            doc: value.doc,
-            variants: members,
-        }
+        Ok(ret)
     }
 }
 
@@ -131,31 +138,34 @@ pub struct IntEnumInner {
     pub value: Option<i128>,
 }
 
-impl From<IntEnumDefinition> for crate::intermediate::schema::IntEnum {
-    fn from(value: IntEnumDefinition) -> Self {
+impl TryFrom<IntEnumDefinition> for crate::intermediate::schema::IntEnum {
+    type Error = Diagnostic;
+
+    fn try_from(value: IntEnumDefinition) -> Result<Self, Self::Error> {
         use crate::intermediate::schema::IntEnumVariant;
 
-        let mut members = BTreeSet::new();
+        let mut ret = Self::new(value.name, value.index, value.doc, value.start);
 
         for variant in value.variants {
             let name: Arc<str> = variant.name.clone().into();
             let value = variant.value;
             let doc = variant.doc;
-            members.insert(IntEnumVariant {
+            if !ret.add_variant(IntEnumVariant {
                 index: variant.index,
                 name,
                 doc,
                 value,
-            });
+            }) {
+                let diag = Diagnostic::error(
+                    variant.source_info,
+                    variant.span,
+                    format!("found duplicate int-enum variant `{}`", variant.name),
+                );
+                return Err(diag);
+            }
         }
 
-        Self {
-            index: value.index,
-            start: value.start,
-            name: value.name,
-            doc: value.doc,
-            variants: members,
-        }
+        Ok(ret)
     }
 }
 
@@ -172,7 +182,7 @@ pub struct HTTPProperty {
 
     pub r#type: DataType,
 
-    pub r#encoding: Option<IntLikeEncoding>,
+    pub r#encoding: Option<NumberEncoding>,
 
     pub key: String,
 
@@ -182,25 +192,25 @@ pub struct HTTPProperty {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum JsonEncoding {
-    Json,
+pub enum DefinitionEncoding {
+    Native,
     String,
 }
 
-impl Display for JsonEncoding {
+impl Display for DefinitionEncoding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Json => write!(f, "json"),
+            Self::Native => write!(f, "native"),
             Self::String => write!(f, "str"),
         }
     }
 }
 
-impl From<JsonEncoding> for crate::intermediate::schema::JsonEncoding {
-    fn from(value: JsonEncoding) -> Self {
+impl From<DefinitionEncoding> for crate::intermediate::schema::DefinitionEncoding {
+    fn from(value: DefinitionEncoding) -> Self {
         match value {
-            JsonEncoding::Json => Self::Json,
-            JsonEncoding::String => Self::String,
+            DefinitionEncoding::Native => Self::Native,
+            DefinitionEncoding::String => Self::String,
         }
     }
 }
@@ -220,10 +230,19 @@ pub struct JsonDefinition {
     pub hash: Option<String>,
 
     pub fields: Vec<JsonField>,
+
+    pub examples: Vec<JsonExample>,
+}
+
+#[derive(Debug)]
+pub struct JsonExample {
+    pub name: Option<String>,
+    pub content: String,
+    pub should_fail: bool,
+    pub span: SourceSpan,
 }
 
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
 pub enum ArraySeparator {
     /// Array separated by ','
     ///
@@ -310,26 +329,25 @@ impl From<ArraySize> for crate::intermediate::schema::ArraySize {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub enum DataType {
     I32 {
-        encoding: IntLikeEncoding,
+        encoding: NumberEncoding,
     },
 
     U32 {
-        encoding: IntLikeEncoding,
+        encoding: NumberEncoding,
     },
 
     I64 {
-        encoding: IntLikeEncoding,
+        encoding: NumberEncoding,
     },
 
     U64 {
-        encoding: IntLikeEncoding,
+        encoding: NumberEncoding,
     },
 
     F32 {
-        encoding: IntLikeEncoding,
+        encoding: NumberEncoding,
     },
 
     // NOTE(anri, 2026-01-11): a string-encoded 64-bit float does not exist yet.
@@ -369,7 +387,7 @@ pub enum DataType {
     // Tuple(Vec<DataType>),
     Custom {
         name: String,
-        encoding: JsonEncoding,
+        encoding: DefinitionEncoding,
     },
 }
 
@@ -399,12 +417,12 @@ impl Display for DataType {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum IntLikeEncoding {
+pub enum NumberEncoding {
     String,
     Int,
 }
 
-impl FromStr for IntLikeEncoding {
+impl FromStr for NumberEncoding {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {

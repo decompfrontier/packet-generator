@@ -6,12 +6,12 @@
 use miette::{LabeledSpan, MietteSpanContents, Severity, SourceCode, SourceSpan};
 use std::{fmt::Display, path::PathBuf, sync::Arc};
 
-use kdl::KdlError;
+use kdl::{KdlDiagnostic, KdlError};
 
 /// Information about the origin of a KDL document.
 ///
 /// Used for generating correct [`Diagnostic`]s.
-#[derive(Debug, Clone, PartialOrd, Ord, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialOrd, Ord, PartialEq, Eq, Hash)]
 pub struct SourceInfo {
     /// Simple name (relative path) of the source code.
     pub name: String,
@@ -22,10 +22,10 @@ pub struct SourceInfo {
 
 impl SourceInfo {
     /// Returns a new [`SourceInfo`].
-    pub fn new(name: impl AsRef<str>, source_code: impl AsRef<str>) -> Self {
+    pub fn new(name: impl Into<String>, source_code: impl Into<String>) -> Self {
         Self {
-            name: name.as_ref().into(),
-            source_code: source_code.as_ref().into(),
+            name: name.into(),
+            source_code: source_code.into(),
         }
     }
 }
@@ -140,17 +140,215 @@ impl miette::Diagnostic for Diagnostic {
     }
 }
 
+impl Diagnostic {
+    pub(crate) fn error(
+        source_info: Arc<SourceInfo>,
+        span: SourceSpan,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            message: message.into(),
+            severity: Severity::Error,
+            source_info,
+            span,
+            help: None,
+            label: None,
+            related: vec![],
+        }
+    }
+
+    pub(crate) fn warning(
+        source_info: Arc<SourceInfo>,
+        span: SourceSpan,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            severity: Severity::Warning,
+            ..Self::error(source_info, span, message)
+        }
+    }
+
+    pub(crate) fn from_kdl(diagnostic: &KdlDiagnostic, source_info: Arc<SourceInfo>) -> Self {
+        Self {
+            message: diagnostic
+                .message
+                .clone()
+                .unwrap_or_else(|| "KDL syntax error".to_owned()),
+            severity: diagnostic.severity,
+            source_info,
+            span: diagnostic.span,
+            help: diagnostic.help.clone(),
+            label: diagnostic.label.clone(),
+            related: vec![],
+        }
+    }
+
+    #[must_use]
+    pub fn with_help(mut self, message: impl Into<String>) -> Self {
+        self.help = Some(message.into());
+
+        self
+    }
+
+    #[must_use]
+    pub fn with_label(mut self, message: impl Into<String>) -> Self {
+        self.label = Some(message.into());
+
+        self
+    }
+}
+
+/// A collection of diagnostics produced while parsing.
+#[derive(Debug, Clone, Default)]
+pub struct Diagnostics(Vec<Diagnostic>);
+
+impl Diagnostics {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[must_use]
+    pub fn has_errors(&self) -> bool {
+        self.0
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error)
+    }
+
+    #[must_use]
+    pub fn error_count(&self) -> usize {
+        self.0
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == Severity::Error)
+            .count()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.0.iter()
+    }
+
+    /// Prints every diagnostic as a [`miette::Report`].
+    pub fn print(&self) {
+        for diagnostic in &self.0 {
+            eprintln!("{:?}", miette::Report::new(diagnostic.clone()));
+        }
+    }
+
+    pub(crate) fn push(&mut self, diagnostic: Diagnostic) {
+        self.0.push(diagnostic);
+    }
+
+    pub(crate) fn sort_and_dedup(&mut self) {
+        self.0.sort_by(|a, b| {
+            a.source_info
+                .name
+                .cmp(&b.source_info.name)
+                .then_with(|| a.span.offset().cmp(&b.span.offset()))
+                .then_with(|| a.span.len().cmp(&b.span.len()))
+                .then_with(|| severity_rank(a.severity).cmp(&severity_rank(b.severity)))
+        });
+
+        self.0.dedup_by(|a, b| {
+            a.source_info.name == b.source_info.name
+                && a.span.offset() == b.span.offset()
+                && a.span.len() == b.span.len()
+                && a.message == b.message
+        });
+    }
+}
+
+impl Extend<Diagnostic> for Diagnostics {
+    fn extend<T: IntoIterator<Item = Diagnostic>>(&mut self, iter: T) {
+        self.0.extend(iter);
+    }
+}
+
+impl FromIterator<Diagnostic> for Diagnostics {
+    fn from_iter<T: IntoIterator<Item = Diagnostic>>(iter: T) -> Self {
+        Self(iter.into_iter().collect())
+    }
+}
+
+impl From<Diagnostic> for Diagnostics {
+    fn from(diagnostic: Diagnostic) -> Self {
+        Self(vec![diagnostic])
+    }
+}
+
+impl IntoIterator for Diagnostics {
+    type Item = Diagnostic;
+    type IntoIter = std::vec::IntoIter<Diagnostic>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Diagnostics {
+    type Item = &'a Diagnostic;
+    type IntoIter = std::slice::Iter<'a, Diagnostic>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+const fn severity_rank(severity: Severity) -> u8 {
+    match severity {
+        Severity::Error => 0,
+        Severity::Warning => 1,
+        Severity::Advice => 2,
+    }
+}
+
+/// An aggregate error carrying every diagnostic from a failed parse.
+#[derive(Debug)]
+pub struct ParseError {
+    pub diagnostics: Diagnostics,
+}
+
+impl Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "parsing failed with {} error(s)",
+            self.diagnostics.error_count()
+        )
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+impl miette::Diagnostic for ParseError {
+    fn related<'a>(&'a self) -> Option<Box<dyn Iterator<Item = &'a dyn miette::Diagnostic> + 'a>> {
+        Some(Box::new(
+            self.diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic as &dyn miette::Diagnostic),
+        ))
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ParsingError {
     #[error(transparent)]
     KdlError(#[from] KdlError),
 
-    #[error("problems when parsing packet definition")]
-    Diagnostics {
-        source_info: Arc<SourceInfo>,
+    #[error("no document found")]
+    NoDocumentProvided,
 
-        diagnostics: Vec<Diagnostic>,
-    },
+    #[error("problems when parsing packet definition")]
+    Diagnostics { diagnostics: Diagnostics },
 
     #[error("failed to canonicalize file path \"{path}\"")]
     NoAbsoluteFilePath {
@@ -163,11 +361,32 @@ pub enum ParsingError {
     GenericIoError(#[from] std::io::Error),
 }
 
+impl ParsingError {
+    pub(crate) fn into_diagnostics(
+        self,
+        source_info: Arc<SourceInfo>,
+        span: SourceSpan,
+    ) -> Diagnostics {
+        match self {
+            Self::Diagnostics { diagnostics, .. } => diagnostics,
+            Self::KdlError(error) => error
+                .diagnostics
+                .iter()
+                .map(|diagnostic| Diagnostic::from_kdl(diagnostic, Arc::clone(&source_info)))
+                .collect(),
+            other => Diagnostics(vec![Diagnostic::error(
+                source_info,
+                span,
+                other.to_string(),
+            )]),
+        }
+    }
+}
+
 impl From<Diagnostic> for ParsingError {
     fn from(diag: Diagnostic) -> Self {
         Self::Diagnostics {
-            source_info: diag.source_info.clone(),
-            diagnostics: vec![diag],
+            diagnostics: Diagnostics(vec![diag]),
         }
     }
 }
@@ -204,10 +423,10 @@ impl miette::Diagnostic for ParsingError {
     fn source_code(&self) -> Option<&dyn miette::SourceCode> {
         match self {
             Self::KdlError(kdl_error) => kdl_error.source_code(),
-            Self::Diagnostics {
-                source_info: source_code,
-                ..
-            } => Some(source_code),
+            // Self::Diagnostics {
+            //     source_info: source_code,
+            //     ..
+            // } => Some(source_code),
             _ => None,
         }
     }
@@ -235,57 +454,5 @@ impl miette::Diagnostic for ParsingError {
             Self::KdlError(kdl_error) => kdl_error.diagnostic_source(),
             _ => None,
         }
-    }
-}
-
-/// Type that represent non-breaking parsing warnings to the user of the
-/// library.
-///
-/// These should be suggestions about _possibly wrong_ code, but do not
-/// interfere with parsing.
-#[derive(Debug, Clone, thiserror::Error)]
-#[error("warnings/advices generated during parsing")]
-pub struct ParsingWarnings {
-    // Expose the inner fields to the `crate::kdl_parser` module and nothing more.
-    pub(super) source_info: Arc<SourceInfo>,
-    pub(super) diagnostics: Vec<Diagnostic>,
-}
-
-impl ParsingWarnings {
-    /// Checks if warnings were generated.
-    #[must_use]
-    pub const fn are_there_any(&self) -> bool {
-        !self.diagnostics.is_empty()
-    }
-
-    /// Prints warnings to stdout if they were present.
-    pub fn print_warnings_if_any(self) {
-        if !self.diagnostics.is_empty() {
-            let report = miette::Report::from(self);
-            println!("{report:?}");
-        }
-    }
-
-    /// Iterator over the inner [`Diagnostic`]s.
-    pub fn iter(&self) -> impl Iterator<Item = &Diagnostic> {
-        self.diagnostics.iter()
-    }
-}
-
-impl miette::Diagnostic for ParsingWarnings {
-    fn source_code(&self) -> Option<&dyn SourceCode> {
-        Some(&self.source_info)
-    }
-
-    fn severity(&self) -> Option<Severity> {
-        Some(Severity::Warning)
-    }
-
-    fn related<'a>(&'a self) -> Option<Box<dyn Iterator<Item = &'a dyn miette::Diagnostic> + 'a>> {
-        Some(Box::new(
-            self.diagnostics
-                .iter()
-                .map(|d| d as &dyn miette::Diagnostic),
-        ))
     }
 }

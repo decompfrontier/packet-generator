@@ -267,7 +267,7 @@ json ChallengeRankRewardMst {
 
     field reward_param type="str" {
         key "37moriMq"
-        doc "TODO"   
+        doc "TODO"
     }
 
     field commentm type="str" {
