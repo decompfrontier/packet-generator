@@ -164,6 +164,12 @@ fn main() -> Result<(), miette::Report> {
                         "Rust generator is currently not implemented!"
                     ));
                 }
+
+                cli::ProgrammingLanguage::CSharp(_serializer) => {
+                    return Err(miette::miette!(
+                        "C# generator is currently not implemented!"
+                    ));
+                }
             };
 
             let base_filename = match base_filename.as_ref() {

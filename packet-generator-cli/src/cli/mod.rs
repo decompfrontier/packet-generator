@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use bpaf::{Bpaf, Parser, long};
 
+pub mod csharp;
 pub mod cxx;
 
 /// The tool can generate bindings for one of the following programming
@@ -30,6 +31,9 @@ pub struct RustOptions {
 #[derive(Debug, Clone, Bpaf)]
 pub enum ProgrammingLanguage {
     Cxx(#[bpaf(external(cxx::cxx_options))] cxx::CxxOptions),
+
+    /// C#
+    CSharp(#[bpaf(external(csharp::c_sharp_options))] csharp::CSharpOptions),
 
     /// Rust
     #[bpaf(skip)]
